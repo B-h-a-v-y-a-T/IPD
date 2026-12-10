@@ -576,20 +576,17 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
 
-    function frameRouteRespectfully(bounds, isReroute) {
+    function frameRouteRespectfully(bounds) {
         if (!map || !bounds || !bounds.isValid()) return;
-        const userRecentlyMoved = (Date.now() - lastUserMapInteraction) < 5000;
-        if (isReroute && userRecentlyMoved) return;
-
-        const viewBounds = map.getBounds().pad(-0.1);
-        const alreadyVisible = viewBounds.contains(bounds);
-        if (!isReroute || !alreadyVisible) {
-            map.flyToBounds(bounds, {
-                padding: [70, 70],
-                maxZoom: isReroute ? Math.min(map.getZoom(), 13) : 13,
-                duration: 0.6
-            });
-        }
+        const sidePad = window.innerWidth >= 1150 ? 200 : 70;
+        map.flyToBounds(bounds, {
+            paddingTopLeft: [sidePad, 100],
+            paddingBottomRight: [sidePad, 130],
+            maxZoom: 15,
+            animate: true,
+            duration: 0.85,
+            easeLinearity: 0.25
+        });
     }
 
     function formatEta(etaMin) {
