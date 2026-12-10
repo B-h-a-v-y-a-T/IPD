@@ -520,6 +520,13 @@ select:focus, input:focus {
     .eoc-sidebar:not(.collapsed) ~ .eoc-main .route-timeline {
         left: calc(50% + 175px);
     }
+    .eoc-sidebar:not(.collapsed) ~ .eoc-main .mp-topbar {
+        left: calc(50% + 175px);
+        max-width: calc(100vw - 380px);
+    }
+    .eoc-sidebar:not(.collapsed) ~ .eoc-main .mp-topbar #mp-role-text {
+        max-width: 175px;
+    }
 }
 
 .timeline-header {
@@ -668,6 +675,8 @@ select:focus, input:focus {
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
     white-space: nowrap;
+    max-width: calc(100vw - 2rem);
+    transition: left 0.4s cubic-bezier(0.4, 0, 0.2, 1), transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .mp-role-pill {
@@ -921,6 +930,8 @@ select:focus, input:focus {
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
+    max-width: calc(100vw - 2rem);
+    transition: left 0.4s cubic-bezier(0.4, 0, 0.2, 1), transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .lobby-spectator-btn:hover {
@@ -1048,9 +1059,9 @@ select:focus, input:focus {
 
     .mp-topbar {
         top: 0.65rem;
-        left: 0.65rem;
+        left: 0.65rem !important;
         right: 0.65rem;
-        transform: none;
+        transform: none !important;
         max-width: none;
         justify-content: space-between;
         padding: 0.45rem 0.65rem;

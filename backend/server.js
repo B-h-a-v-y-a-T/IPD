@@ -17,6 +17,7 @@ const { OptimizationEngine } = require('./optimization/optimizationEngine.js');
 const { AgentOrchestrator } = require('./agents/agentSystem.js');
 const { PredictionService } = require('./ml/predictionService.js');
 const { MultiplayerCoordinator } = require('./agents/multiplayerCoordinator.js');
+const intelligenceRouter = require('./ml/intelligenceRouter.js');
 
 const app = express();
 const server = http.createServer(app);
@@ -200,6 +201,19 @@ app.post('/api/emergency', async (req, res) => {
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
     }
+});
+
+app.get('/api/intelligence/scenarios', (req, res) => {
+    res.json(intelligenceRouter.getScenariosPayload());
+});
+
+app.post('/api/intelligence/evaluate', (req, res) => {
+    const scenarioId = req.body && req.body.scenarioId;
+    const result = intelligenceRouter.evaluateScenario(scenarioId);
+    if (!result) {
+        return res.status(400).json({ error: 'Invalid or unknown scenarioId' });
+    }
+    return res.json(result);
 });
 
 const PORT = process.env.PORT || 3000;

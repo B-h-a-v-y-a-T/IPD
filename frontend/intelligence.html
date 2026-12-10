@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>RaktaSetu v2 — ML Layer Model Selection</title>
+    <meta name="description" content="Agent 3 Regime-Gate ML Model Selection Demonstration for Blood Supply Forecasting.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/design-system.css">
+    <link rel="stylesheet" href="css/intelligence.css">
+</head>
+<body class="eoc-theme intel-body">
+    <main class="intel-stage">
+        <!-- 1. Minimal Header -->
+        <header class="intel-header glass-panel">
+            <div class="intel-title-wrap">
+                <h1>ML Layer &mdash; Model Selection</h1>
+                <span class="domain-subtag">Domain: Healthcare Perishables (Configurable)</span>
+            </div>
+            <a href="/" class="back-link">&larr; Live Map</a>
+        </header>
+
+        <!-- 2. Single Scenario Dropdown -->
+        <section class="scenario-block glass-panel">
+            <div class="scenario-select-row">
+                <label for="scenario-select" class="scenario-label">Scenario</label>
+                <select id="scenario-select" class="scenario-select"></select>
+            </div>
+            <p id="scenario-summary" class="scenario-summary">Loading scenarios...</p>
+        </section>
+
+        <!-- 3. Routing Visual: 1 Main Box -> 5 Connecting Lines -> 5 Model Boxes -->
+        <section class="routing-stage glass-panel">
+            <div id="router-box" class="router-box">
+                <div class="router-box-head">
+                    <span class="router-box-title">ML Layer: Regime Router</span>
+                    <span id="router-region-pill" class="router-region-pill">--</span>
+                </div>
+                <div id="diag-chips" class="diag-chips"></div>
+            </div>
+
+            <div id="routing-svg-wrap" class="routing-svg-wrap">
+                <svg id="routing-svg" class="routing-svg" viewBox="0 0 1000 52" preserveAspectRatio="none" aria-hidden="true">
+                    <path id="line-SBA" class="branch-line" pathLength="100" vector-effect="non-scaling-stroke" d="M 500 0 C 500 26, 100 26, 100 52" />
+                    <path id="line-LightGBM" class="branch-line" pathLength="100" vector-effect="non-scaling-stroke" d="M 500 0 C 500 26, 300 26, 300 52" />
+                    <path id="line-TFT" class="branch-line" pathLength="100" vector-effect="non-scaling-stroke" d="M 500 0 L 500 52" />
+                    <path id="line-PatchTST" class="branch-line" pathLength="100" vector-effect="non-scaling-stroke" d="M 500 0 C 500 26, 700 26, 700 52" />
+                    <path id="line-N-HiTS" class="branch-line" pathLength="100" vector-effect="non-scaling-stroke" d="M 500 0 C 500 26, 900 26, 900 52" />
+                </svg>
+            </div>
+
+            <div id="models-grid" class="models-grid">
+                <div class="model-card" data-model="SBA" id="card-SBA">
+                    <div class="model-card-info">
+                        <span class="model-name">SBA</span>
+                        <span class="model-type">Intermittent Statistical</span>
+                    </div>
+                    <span class="selected-pill">SELECTED</span>
+                </div>
+                <div class="model-card" data-model="LightGBM" id="card-LightGBM">
+                    <div class="model-card-info">
+                        <span class="model-name">LightGBM</span>
+                        <span class="model-type">Quantile GBDT</span>
+                    </div>
+                    <span class="selected-pill">SELECTED</span>
+                </div>
+                <div class="model-card" data-model="TFT" id="card-TFT">
+                    <div class="model-card-info">
+                        <span class="model-name">TFT</span>
+                        <span class="model-type">Deep Attention</span>
+                    </div>
+                    <span class="selected-pill">SELECTED</span>
+                </div>
+                <div class="model-card" data-model="PatchTST" id="card-PatchTST">
+                    <div class="model-card-info">
+                        <span class="model-name">PatchTST</span>
+                        <span class="model-type">Patched Transformer</span>
+                    </div>
+                    <span class="selected-pill">SELECTED</span>
+                </div>
+                <div class="model-card" data-model="N-HiTS" id="card-N-HiTS">
+                    <div class="model-card-info">
+                        <span class="model-name">N-HiTS</span>
+                        <span class="model-type">Hierarchical MLP</span>
+                    </div>
+                    <span class="selected-pill">SELECTED</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. 1 Explainability ("WHY") Box -->
+        <section class="why-box glass-panel">
+            <div class="why-header">
+                <h2 id="why-title">Why Model Was Selected</h2>
+                <span id="why-badge" class="why-badge">Verified 5-Seed Benchmark</span>
+            </div>
+            <div class="why-grid">
+                <div class="why-col">
+                    <div>
+                        <div class="why-item-label">Decision Rule</div>
+                        <div id="why-rule" class="why-rule-code">--</div>
+                    </div>
+                    <div>
+                        <div class="why-item-label">Why This Model Wins</div>
+                        <p id="why-fits" class="why-fits-text">--</p>
+                    </div>
+                </div>
+                <div class="why-col">
+                    <div class="why-item-label">Key Numbers</div>
+                    <ul id="why-evidence" class="why-evidence-list"></ul>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script src="js/ml/intelligenceSimulator.js"></script>
+</body>
+</html>
