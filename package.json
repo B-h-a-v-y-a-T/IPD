@@ -1,0 +1,21 @@
+{
+  "name": "ipd-a2",
+  "version": "1.0.0",
+  "description": "",
+  "main": "backend/server.js",
+  "scripts": {
+    "start": "node backend/server.js",
+    "benchmark": "node benchmark_harness.js",
+    "benchmark:agents": "node agent_response_time_benchmark.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "socket.io": "^4.8.4",
+    "sqlite3": "^6.0.1"
+  }
+}

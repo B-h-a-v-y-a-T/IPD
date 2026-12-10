@@ -1,0 +1,32 @@
+{
+  "normal": {
+    "iterations": 25,
+    "successRatePct": 100,
+    "meanDecisionTimeMs": 161.76,
+    "medianDecisionTimeMs": 137.8,
+    "stdDevMs": 115.98,
+    "minTimeMs": 131.52,
+    "maxTimeMs": 729.21,
+    "fulfillmentRatePct": 100
+  },
+  "moderate": {
+    "iterations": 25,
+    "successRatePct": 100,
+    "meanDecisionTimeMs": 168.73,
+    "medianDecisionTimeMs": 138.98,
+    "stdDevMs": 98.47,
+    "minTimeMs": 131.91,
+    "maxTimeMs": 619.81,
+    "fulfillmentRatePct": 100
+  },
+  "severe": {
+    "iterations": 25,
+    "successRatePct": 100,
+    "meanDecisionTimeMs": 177.62,
+    "medianDecisionTimeMs": 138.19,
+    "stdDevMs": 65.99,
+    "minTimeMs": 131.61,
+    "maxTimeMs": 303.4,
+    "fulfillmentRatePct": 100
+  }
+}

@@ -1,0 +1,918 @@
+document.addEventListener('DOMContentLoaded', () => {
+    // ── Application State (Server-Authoritative) ──
+    let map;
+    let socket = null;
+    let audioCtx = null;
+    let soundMuted = false;
+
+    let facilities = [];
+    let hospitals = [];
+    let bloodBanks = [];
+    let ownership = {};
+    let myFacilityId = null;
+
+    let bloodBankMarkers = new Map();
+    let hospitalMarkers = new Map();
+    // Concurrent dispatches keyed by requestId: { routeLayer, vehicleMarker, animFrameId, waypoints, startedAt, durationMs, heading, units, acceptedBy }
+    let dispatches = new Map();
+    // Incoming ring cards keyed by requestId: { el, timerInterval }
+    let ringCards = new Map();
+
+    // Persistent playerId for refresh recovery within grace window
+    let playerId = sessionStorage.getItem('raktasetu_player_id');
+    if (!playerId) {
+        playerId = 'P-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+        sessionStorage.setItem('raktasetu_player_id', playerId);
+    }
+
+    // Lobby filter state
+    let lobbyFilter = 'all';
+    let lobbySearchQuery = '';
+
+    // DOM Elements
+    const elements = {
+        agentLogFeed: document.getElementById('agent-log-feed'),
+        kpiActiveEmergencies: document.getElementById('kpi-active-emergencies'),
+        kpiAvgEta: document.getElementById('kpi-avg-eta'),
+        kpiSupplyHealth: document.getElementById('kpi-supply-health'),
+        kpiSupplyBar: document.getElementById('kpi-supply-bar'),
+        requestForm: document.getElementById('emergency-form'),
+        hospitalSelect: document.getElementById('req-hospital'),
+        roleHint: document.getElementById('req-role-hint'),
+        bloodTypeSelect: document.getElementById('req-blood-type'),
+        unitsInput: document.getElementById('req-units'),
+        conditionSelect: document.getElementById('req-condition'),
+        dispatchBtn: document.getElementById('btn-auto-dispatch'),
+        routeInfoBody: document.getElementById('route-info-body'),
+        routeResultBadge: document.getElementById('route-result'),
+        timelineTitle: document.getElementById('timeline-title'),
+        timelineEta: document.getElementById('timeline-eta'),
+        // Multiplayer UI
+        lobbyOverlay: document.getElementById('lobby-modal-overlay'),
+        lobbyList: document.getElementById('lobby-facility-list'),
+        lobbySearch: document.getElementById('lobby-search'),
+        lobbyDisplayName: document.getElementById('lobby-display-name'),
+        joinSpectatorBtn: document.getElementById('btn-join-spectator'),
+        mpRoleDot: document.getElementById('mp-role-dot'),
+        mpRoleText: document.getElementById('mp-role-text'),
+        mpUsersCount: document.getElementById('mp-users-count'),
+        mpMuteBtn: document.getElementById('mp-mute-btn'),
+        mpSwitchBtn: document.getElementById('mp-switch-btn'),
+        mpReleaseBtn: document.getElementById('mp-release-btn'),
+        incomingInbox: document.getElementById('incoming-requests-inbox')
+    };
+
+    // ── Web Audio API Bell Chime ──
+    function unlockAudio() {
+        try {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) return;
+            if (!audioCtx) {
+                audioCtx = new AudioContextClass();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        } catch (e) {
+            console.warn('AudioContext init failed:', e);
+        }
+    }
+
+    function playRingBell() {
+        if (soundMuted || !audioCtx) return;
+        try {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const now = audioCtx.currentTime;
+
+            // Play a pleasant double-chime bell
+            [0, 0.22].forEach((offset, idx) => {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(idx === 0 ? 880 : 1174.66, now + offset);
+                gain.gain.setValueAtTime(0.001, now + offset);
+                gain.gain.exponentialRampToValueAtTime(0.22, now + offset + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.45);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now + offset);
+                osc.stop(now + offset + 0.48);
+            });
+        } catch (e) {
+            // Ignore audio errors
+        }
+    }
+
+    // ── Initialization ──
+    function init() {
+        initMap();
+        initSocket();
+        initLobbyControls();
+        initDatabaseModal();
+
+        if (elements.requestForm) {
+            elements.requestForm.addEventListener('submit', (e) => {
+                e.preventDefault();
+                handleRequestSubmit();
+            });
+        }
+
+        const sidebarToggleBtn = document.getElementById('sidebar-toggle');
+        if (sidebarToggleBtn) {
+            sidebarToggleBtn.addEventListener('click', (e) => {
+                const sidebar = e.currentTarget.closest('.eoc-sidebar');
+                if (sidebar) sidebar.classList.toggle('collapsed');
+            });
+        }
+    }
+
+    // ── Socket.IO Connection & Event Handlers ──
+    function initSocket() {
+        socket = io(); // Uses current window.location.origin automatically
+
+        socket.on('connect', () => {
+            const displayName = (elements.lobbyDisplayName && elements.lobbyDisplayName.value) || '';
+            socket.emit('session:join', { playerId, displayName }, (res) => {
+                if (res && res.ok && res.state) {
+                    hydrateSessionState(res.state);
+                    if (res.restoredFacilityId && elements.lobbyOverlay) {
+                        elements.lobbyOverlay.style.display = 'none';
+                    }
+                }
+            });
+        });
+
+        socket.on('session:state', (state) => {
+            hydrateSessionState(state);
+        });
+
+        socket.on('users:count', ({ count }) => {
+            if (elements.mpUsersCount) elements.mpUsersCount.textContent = count;
+        });
+
+        socket.on('ownership:updated', ({ ownership: newOwnership }) => {
+            ownership = newOwnership || {};
+            renderLobbyList();
+            refreshMarkerPopups();
+            updateRoleUI();
+        });
+
+        socket.on('agent:log', (logData) => {
+            addAgentLog(logData);
+        });
+
+        socket.on('metrics:update', (metrics) => {
+            if (elements.kpiActiveEmergencies) {
+                elements.kpiActiveEmergencies.textContent = metrics.activeEmergencies ?? 0;
+            }
+            if (elements.kpiSupplyHealth) {
+                elements.kpiSupplyHealth.textContent = `${metrics.supplyHealth || 85}% Optimal`;
+            }
+        });
+
+        socket.on('request:ring', (ringData) => {
+            playRingBell();
+            renderIncomingRingCard(ringData);
+        });
+
+        socket.on('request:dismissed', ({ requestId, reason }) => {
+            removeRingCard(requestId, reason);
+        });
+
+        socket.on('request:unfulfilled', ({ requestId, requester, reason }) => {
+            removeRingCard(requestId, reason);
+            addAgentLog({
+                agent: 'MonitoringAgent',
+                message: `Request ${requestId} (${requester.name}) unfulfilled: ${reason}`
+            });
+        });
+
+        socket.on('dispatch:started', (payload) => {
+            startOrUpdateDispatchVisual(payload, false);
+        });
+
+        socket.on('dispatch:rerouted', (payload) => {
+            startOrUpdateDispatchVisual(payload, true);
+        });
+
+        socket.on('dispatch:arrived', (payload) => {
+            removeRingCard(payload.requestId);
+            if (payload.updatedInventory) {
+                const fac = facilities.find(f => f.id === payload.updatedInventory.facilityId);
+                if (fac) fac.inventory = payload.updatedInventory.inventory;
+                const bb = bloodBanks.find(b => b.id === payload.updatedInventory.facilityId);
+                if (bb) bb.inventory = payload.updatedInventory.inventory;
+            }
+            completeDispatchVisual(payload);
+        });
+    }
+
+    function hydrateSessionState(state) {
+        facilities = state.facilities || [];
+        hospitals = facilities.filter(f => f.facilityType === 'hospital');
+        bloodBanks = facilities.filter(f => f.facilityType === 'blood_bank');
+        ownership = state.ownership || {};
+        myFacilityId = state.myFacilityId || null;
+
+        if (elements.mpUsersCount && state.connectedUsers !== undefined) {
+            elements.mpUsersCount.textContent = state.connectedUsers;
+        }
+
+        plotMarkers();
+        renderLobbyList();
+        updateRoleUI();
+
+        // Sync any in-flight dispatches when joining mid-session
+        if (Array.isArray(state.activeDispatches)) {
+            state.activeDispatches.forEach(d => {
+                if (d.status === 'in_transit' && d.waypoints && d.waypoints.length > 1) {
+                    startOrUpdateDispatchVisual(d, false);
+                }
+            });
+        }
+    }
+
+    // ── Lobby & Role Management ──
+    function initLobbyControls() {
+        if (elements.lobbySearch) {
+            elements.lobbySearch.addEventListener('input', (e) => {
+                lobbySearchQuery = e.target.value.trim().toLowerCase();
+                renderLobbyList();
+            });
+        }
+
+        document.querySelectorAll('.lobby-tab').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.lobby-tab').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                lobbyFilter = btn.dataset.filter || 'all';
+                renderLobbyList();
+            });
+        });
+
+        if (elements.joinSpectatorBtn) {
+            elements.joinSpectatorBtn.addEventListener('click', () => {
+                unlockAudio();
+                if (myFacilityId && socket) {
+                    socket.emit('facility:release', () => {
+                        myFacilityId = null;
+                        updateRoleUI();
+                    });
+                }
+                if (elements.lobbyOverlay) elements.lobbyOverlay.style.display = 'none';
+            });
+        }
+
+        if (elements.mpSwitchBtn) {
+            elements.mpSwitchBtn.addEventListener('click', () => {
+                unlockAudio();
+                renderLobbyList();
+                if (elements.lobbyOverlay) elements.lobbyOverlay.style.display = 'flex';
+            });
+        }
+
+        if (elements.mpReleaseBtn) {
+            elements.mpReleaseBtn.addEventListener('click', () => {
+                if (!socket || !myFacilityId) return;
+                socket.emit('facility:release', (res) => {
+                    if (res && res.ok) {
+                        myFacilityId = null;
+                        clearAllRingCards();
+                        updateRoleUI();
+                    }
+                });
+            });
+        }
+
+        if (elements.mpMuteBtn) {
+            elements.mpMuteBtn.addEventListener('click', () => {
+                unlockAudio();
+                soundMuted = !soundMuted;
+                elements.mpMuteBtn.textContent = soundMuted ? '🔇' : '🔔';
+                elements.mpMuteBtn.title = soundMuted ? 'Unmute Ring Bell' : 'Mute Ring Bell';
+            });
+        }
+    }
+
+    function renderLobbyList() {
+        if (!elements.lobbyList) return;
+        const filtered = facilities.filter(f => {
+            if (lobbyFilter !== 'all' && f.facilityType !== lobbyFilter) return false;
+            if (lobbySearchQuery) {
+                const hay = `${f.name} ${f.city} ${f.id}`.toLowerCase();
+                if (!hay.includes(lobbySearchQuery)) return false;
+            }
+            return true;
+        });
+
+        elements.lobbyList.innerHTML = '';
+        filtered.forEach(f => {
+            const owner = ownership[f.id];
+            const isMine = f.id === myFacilityId;
+            const isOccupied = Boolean(owner) && !isMine;
+
+            const card = document.createElement('div');
+            card.className = `lobby-facility-card${isOccupied ? ' occupied' : ''}`;
+            const typeLabel = f.facilityType === 'blood_bank' ? 'Blood Bank' : 'Hospital';
+            const badgeHtml = isOccupied
+                ? `<span class="badge-human">Occupied - ${owner.displayName}</span>`
+                : isMine
+                    ? `<span class="badge-human">Your Facility</span>`
+                    : `<span class="badge-ai">Available - AI</span>`;
+
+            card.innerHTML = `
+                <div>
+                    <div class="lobby-fac-title">${f.name}</div>
+                    <div class="lobby-fac-meta">${f.city} &bull; ${typeLabel} (${f.id})</div>
+                </div>
+                <div class="lobby-fac-badges">
+                    ${badgeHtml}
+                    <span style="font-size:0.68rem; color:#64748b;">O+: ${(f.inventory && f.inventory['O+']) || 0}u</span>
+                </div>
+            `;
+
+            if (!isOccupied) {
+                card.addEventListener('click', () => {
+                    unlockAudio();
+                    const displayName = (elements.lobbyDisplayName && elements.lobbyDisplayName.value) || '';
+                    socket.emit('facility:claim', { facilityId: f.id, displayName }, (res) => {
+                        if (res && res.ok) {
+                            myFacilityId = res.facilityId;
+                            updateRoleUI();
+                            if (elements.lobbyOverlay) elements.lobbyOverlay.style.display = 'none';
+                            map.flyTo([f.lat, f.lng], 12, { animate: true, duration: 0.9 });
+                        } else {
+                            alert((res && res.error) || 'Could not claim facility.');
+                        }
+                    });
+                });
+            }
+
+            elements.lobbyList.appendChild(card);
+        });
+    }
+
+    function updateRoleUI() {
+        const myFac = facilities.find(f => f.id === myFacilityId);
+
+        if (myFac) {
+            if (elements.mpRoleDot) elements.mpRoleDot.classList.add('human');
+            if (elements.mpRoleText) elements.mpRoleText.textContent = `Controlling: ${myFac.name} (${myFac.city})`;
+            if (elements.mpReleaseBtn) elements.mpReleaseBtn.style.display = 'inline-block';
+
+            if (elements.hospitalSelect) {
+                elements.hospitalSelect.innerHTML = `<option value="${myFac.id}">${myFac.name} (${myFac.city})</option>`;
+                elements.hospitalSelect.value = myFac.id;
+                elements.hospitalSelect.disabled = true;
+            }
+            if (elements.dispatchBtn) elements.dispatchBtn.disabled = false;
+            if (elements.roleHint) {
+                elements.roleHint.textContent = `Locked to your claimed facility (${myFac.id}).`;
+                elements.roleHint.style.color = '#34d399';
+            }
+        } else {
+            if (elements.mpRoleDot) elements.mpRoleDot.classList.remove('human');
+            if (elements.mpRoleText) elements.mpRoleText.textContent = 'Spectator Mode';
+            if (elements.mpReleaseBtn) elements.mpReleaseBtn.style.display = 'none';
+
+            if (elements.hospitalSelect) {
+                elements.hospitalSelect.innerHTML = `<option value="">Spectator Mode (Read-Only)</option>`;
+                elements.hospitalSelect.disabled = true;
+            }
+            if (elements.dispatchBtn) elements.dispatchBtn.disabled = true;
+            if (elements.roleHint) {
+                elements.roleHint.textContent = 'Spectators cannot submit requests. Claim a facility first.';
+                elements.roleHint.style.color = '#94a3b8';
+            }
+        }
+    }
+
+    // ── Request Submission (Human-Initiated -> Server) ──
+    function handleRequestSubmit() {
+        if (!socket || !myFacilityId) {
+            alert('Please claim a Hospital or Blood Bank first.');
+            return;
+        }
+        const bloodType = elements.bloodTypeSelect.value;
+        const units = parseInt(elements.unitsInput.value, 10) || 1;
+        const condition = elements.conditionSelect.value;
+
+        const sidebar = document.querySelector('.eoc-sidebar');
+        if (sidebar) sidebar.classList.add('collapsed');
+
+        elements.dispatchBtn.disabled = true;
+        elements.dispatchBtn.classList.add('loading');
+        elements.dispatchBtn.textContent = 'BROADCASTING REQUEST...';
+
+        updateTimeline('received');
+
+        socket.emit('request:submit', { bloodType, units, condition }, (res) => {
+            elements.dispatchBtn.disabled = !myFacilityId;
+            elements.dispatchBtn.classList.remove('loading');
+            elements.dispatchBtn.textContent = 'AUTO-CALCULATE & DISPATCH OPTIMAL ROUTE';
+
+            if (!res || !res.ok) {
+                addAgentLog({ agent: 'RequestAgent', message: (res && res.error) || 'Failed to submit request.' });
+                return;
+            }
+            updateTimeline('discovered');
+            elements.routeInfoBody.innerHTML = `
+                <div style="font-size:0.8rem; line-height:1.6; color:#94a3b8;">
+                    <div><b>Request:</b> ${res.requestId}</div>
+                    <div><b>Status:</b> <span style="color:#fbbf24;">Ringing ${res.candidateCount || 0} facilities...</span></div>
+                    <div><b>Blood Type:</b> ${units} Units ${bloodType}</div>
+                </div>
+            `;
+        });
+    }
+
+    // ── Incoming Ring Cards (Uber/Ola Prompt) ──
+    function renderIncomingRingCard(ring) {
+        if (!elements.incomingInbox) return;
+        removeRingCard(ring.requestId);
+
+        const hasStock = (ring.ownStock || 0) >= ring.units;
+        const card = document.createElement('div');
+        card.className = 'ring-card';
+        card.dataset.requestId = ring.requestId;
+
+        const expiresAt = Date.now() + (ring.timeoutMs || 25000);
+        const totalMs = ring.timeoutMs || 25000;
+
+        card.innerHTML = `
+            <div class="ring-card-header">
+                <span class="ring-badge">${ring.condition.toUpperCase()} &bull; ${ring.units}u ${ring.bloodType}</span>
+                <span class="ring-timer-text" id="timer-${ring.requestId}">${Math.ceil(totalMs / 1000)}s</span>
+            </div>
+            <div class="ring-card-body">
+                <div><b>From:</b> ${ring.requester.name} (${ring.requester.city})</div>
+                <div><b>Distance:</b> ${ring.distKm} km &bull; <b>Est. ETA:</b> ${ring.etaMin} min</div>
+                <div><b>Your ${ring.bloodType} Stock:</b> <span style="color:${hasStock ? '#34d399' : '#f87171'}; font-weight:700;">${ring.ownStock} units</span></div>
+            </div>
+            <div class="ring-countdown-track">
+                <div class="ring-countdown-fill" id="bar-${ring.requestId}"></div>
+            </div>
+            <div class="ring-card-actions">
+                <button type="button" class="ring-btn-accept" ${hasStock ? '' : 'disabled title="Insufficient stock"'}>${hasStock ? 'Accept & Dispatch' : 'Insufficient Stock'}</button>
+                <button type="button" class="ring-btn-reject">Reject</button>
+            </div>
+        `;
+
+        const acceptBtn = card.querySelector('.ring-btn-accept');
+        const rejectBtn = card.querySelector('.ring-btn-reject');
+
+        if (acceptBtn) {
+            acceptBtn.addEventListener('click', () => {
+                acceptBtn.disabled = true;
+                rejectBtn.disabled = true;
+                socket.emit('request:respond', { requestId: ring.requestId, action: 'accept' }, (res) => {
+                    if (!res || !res.ok) {
+                        addAgentLog({ agent: 'RequestAgent', message: (res && res.error) || 'Accept failed.' });
+                    }
+                    removeRingCard(ring.requestId);
+                });
+            });
+        }
+
+        if (rejectBtn) {
+            rejectBtn.addEventListener('click', () => {
+                acceptBtn.disabled = true;
+                rejectBtn.disabled = true;
+                socket.emit('request:respond', { requestId: ring.requestId, action: 'reject' }, () => {
+                    removeRingCard(ring.requestId);
+                });
+            });
+        }
+
+        elements.incomingInbox.prepend(card);
+
+        const intervalId = setInterval(() => {
+            const rem = Math.max(0, expiresAt - Date.now());
+            const pct = (rem / totalMs) * 100;
+            const timerEl = document.getElementById(`timer-${ring.requestId}`);
+            const barEl = document.getElementById(`bar-${ring.requestId}`);
+            if (timerEl) timerEl.textContent = `${Math.ceil(rem / 1000)}s`;
+            if (barEl) barEl.style.width = `${pct}%`;
+            if (rem <= 0) removeRingCard(ring.requestId);
+        }, 250);
+
+        ringCards.set(ring.requestId, { el: card, intervalId });
+    }
+
+    function removeRingCard(requestId, reason = null) {
+        const entry = ringCards.get(requestId);
+        if (!entry) return;
+        clearInterval(entry.intervalId);
+        if (entry.el && entry.el.parentNode) {
+            entry.el.parentNode.removeChild(entry.el);
+        }
+        ringCards.delete(requestId);
+        if (reason) {
+            addAgentLog({ agent: 'CoordinationAgent', message: reason });
+        }
+    }
+
+    function clearAllRingCards() {
+        for (const id of Array.from(ringCards.keys())) {
+            removeRingCard(id);
+        }
+    }
+
+    // ── Synchronized Multi-Dispatch Map & Ambulance Animation ──
+    function startOrUpdateDispatchVisual(payload, isReroute) {
+        const { requestId, waypoints, distKm, etaMin, acceptedBy, requester, bloodType, units, startedAt, durationMs } = payload;
+        if (!waypoints || waypoints.length < 2) return;
+
+        let visual = dispatches.get(requestId);
+        if (visual && visual.animFrameId) {
+            cancelAnimationFrame(visual.animFrameId);
+            visual.animFrameId = null;
+        }
+
+        const routeColor = isReroute ? '#fbbf24' : '#38bdf8';
+
+        if (!visual) {
+            const routeLayer = L.polyline(waypoints, {
+                color: routeColor,
+                weight: 6,
+                opacity: 1,
+                dashArray: '10, 6',
+                className: 'animated-route',
+                lineCap: 'round',
+                lineJoin: 'round'
+            }).addTo(map);
+
+            const initialHeading = computeBearing(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]);
+            const vehicleMarker = L.marker(waypoints[0], {
+                icon: createAmbulanceIcon(initialHeading),
+                zIndexOffset: 1000
+            })
+            .bindTooltip(`${acceptedBy.name} → ${requester.name} (${units}u ${bloodType})`, {
+                permanent: true,
+                direction: 'top',
+                offset: [0, -30],
+                className: 'ambulance-tooltip'
+            })
+            .addTo(map);
+
+            const destMarker = L.circleMarker([requester.lat, requester.lng], {
+                radius: 12,
+                color: '#10b981',
+                fillColor: '#10b981',
+                fillOpacity: 0.28,
+                weight: 2.5
+            }).bindTooltip(`Destination: ${requester.name}`, { direction: 'bottom' }).addTo(map);
+
+            visual = {
+                requestId,
+                routeLayer,
+                vehicleMarker,
+                destMarker,
+                animFrameId: null,
+                heading: initialHeading
+            };
+            dispatches.set(requestId, visual);
+
+            map.fitBounds(routeLayer.getBounds(), { padding: [80, 80], maxZoom: 13, animate: true, duration: 0.8 });
+        } else {
+            // Mid-transit reroute: switch to closer fulfilling facility's route without zooming out
+            visual.routeLayer.setStyle({ color: '#fbbf24' });
+            visual.routeLayer.setLatLngs(waypoints);
+            visual.heading = computeBearing(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]);
+            visual.vehicleMarker.setLatLng(waypoints[0]);
+            visual.vehicleMarker.setTooltipContent(`REROUTED: ${acceptedBy.name} → ${requester.name} (${units}u ${bloodType})`);
+        }
+
+        // Update UI info panel
+        updateTimeline('dispatched');
+        if (elements.routeInfoBody) {
+            elements.routeInfoBody.innerHTML = `
+                <div style="font-size:0.8rem; line-height:1.6; color:#e2e8f0;">
+                    <div><b>Request:</b> ${requestId} ${isReroute ? '<span style="color:#fbbf24;">(REROUTED)</span>' : ''}</div>
+                    <div><b>Fulfilling:</b> <span style="color:#34d399;">${acceptedBy.name}</span></div>
+                    <div><b>Requester:</b> ${requester.name}</div>
+                    <div><b>Allocation:</b> ${units} Units ${bloodType}</div>
+                    <div><b>Distance:</b> ${distKm} km | <b>ETA:</b> ${etaMin} min</div>
+                </div>
+            `;
+        }
+        if (elements.routeResultBadge) {
+            elements.routeResultBadge.style.display = 'block';
+            elements.routeResultBadge.classList.add('visible');
+            elements.routeResultBadge.innerHTML = `<b>${isReroute ? 'Rerouted' : 'Route Confirmed'}:</b> <b>${distKm} km</b> | ETA: <b>${etaMin} mins</b>`;
+        }
+        if (elements.timelineTitle) elements.timelineTitle.textContent = `Mission: ${acceptedBy.name} → ${requester.name}`;
+        if (elements.timelineEta) elements.timelineEta.textContent = `ETA: ${etaMin} mins`;
+
+        // Precompute cumulative arc-length distances so ambulance moves at smooth constant speed
+        const cumDist = [0];
+        for (let i = 1; i < waypoints.length; i++) {
+            const dLat = waypoints[i][0] - waypoints[i - 1][0];
+            const dLng = waypoints[i][1] - waypoints[i - 1][1];
+            cumDist.push(cumDist[i - 1] + Math.hypot(dLat, dLng));
+        }
+        const totalDist = cumDist[cumDist.length - 1] || 1;
+        const dur = durationMs || 30000;
+        const startTs = startedAt || Date.now();
+        let prevFrameTs = performance.now();
+
+        function step(nowPerf) {
+            const dt = Math.min((nowPerf - prevFrameTs) / 1000, 0.1);
+            prevFrameTs = nowPerf;
+
+            const rawProgress = Math.min(1, Math.max(0, (Date.now() - startTs) / dur));
+            // Smooth ease-in-out
+            const eased = rawProgress < 0.5
+                ? 2 * rawProgress * rawProgress
+                : 1 - Math.pow(-2 * rawProgress + 2, 2) / 2;
+
+            const targetDist = eased * totalDist;
+            let segIdx = 0;
+            while (segIdx < cumDist.length - 2 && cumDist[segIdx + 1] < targetDist) {
+                segIdx++;
+            }
+            const segLen = (cumDist[segIdx + 1] - cumDist[segIdx]) || 1e-9;
+            const segT = Math.min(1, Math.max(0, (targetDist - cumDist[segIdx]) / segLen));
+
+            const lat = lerp(waypoints[segIdx][0], waypoints[segIdx + 1][0], segT);
+            const lng = lerp(waypoints[segIdx][1], waypoints[segIdx + 1][1], segT);
+
+            const targetHeading = computeBearing(
+                waypoints[segIdx][0], waypoints[segIdx][1],
+                waypoints[segIdx + 1][0], waypoints[segIdx + 1][1]
+            );
+            const smoothFactor = 1 - Math.pow(0.001, dt);
+            visual.heading = angleLerp(visual.heading, targetHeading, smoothFactor);
+
+            visual.vehicleMarker.setLatLng([lat, lng]);
+            // Erase previously traversed path behind the ambulance
+            visual.routeLayer.setLatLngs([[lat, lng], ...waypoints.slice(segIdx + 1)]);
+
+            const el = visual.vehicleMarker.getElement();
+            if (el) {
+                const inner = el.querySelector('.ambulance-3d-container');
+                if (inner) inner.style.transform = `rotate(${visual.heading}deg)`;
+            }
+
+            if (rawProgress < 1) {
+                visual.animFrameId = requestAnimationFrame(step);
+            } else {
+                visual.animFrameId = null;
+                visual.routeLayer.setLatLngs([]);
+            }
+        }
+
+        visual.animFrameId = requestAnimationFrame(step);
+    }
+
+    function completeDispatchVisual(payload) {
+        const visual = dispatches.get(payload.requestId);
+        if (visual) {
+            if (visual.animFrameId) cancelAnimationFrame(visual.animFrameId);
+            if (visual.routeLayer) map.removeLayer(visual.routeLayer);
+            if (visual.destMarker) map.removeLayer(visual.destMarker);
+            if (visual.vehicleMarker) {
+                visual.vehicleMarker.setTooltipContent(`Delivered ${payload.units}u ${payload.bloodType}`);
+                setTimeout(() => {
+                    if (visual.vehicleMarker) map.removeLayer(visual.vehicleMarker);
+                }, 4000);
+            }
+            dispatches.delete(payload.requestId);
+        }
+        updateTimeline('arrived');
+    }
+
+    // ── Leaflet Map & Markers ──
+    function initMap() {
+        map = L.map('map', { zoomControl: false }).setView([20.5, 76.5], 5);
+
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap contributors',
+            maxZoom: 19
+        }).addTo(map);
+    }
+
+    function plotMarkers() {
+        bloodBankMarkers.forEach(m => map.removeLayer(m));
+        hospitalMarkers.forEach(m => map.removeLayer(m));
+        bloodBankMarkers.clear();
+        hospitalMarkers.clear();
+
+        const createIcon = (color, svgPath, extraClass = '') => L.divIcon({
+            className: 'custom-map-marker ' + extraClass,
+            html: `<div style="background-color: ${color}; width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 12px ${color}aa; border: 2px solid white;">
+                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${svgPath}</svg>
+                   </div>`,
+            iconSize: [28, 28],
+            iconAnchor: [14, 14]
+        });
+
+        const bankIcon = createIcon('#ef4444', '<path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>', 'pumping-heart');
+        const hospitalIcon = createIcon('#3b82f6', '<path d="M3 21h18M5 21V7l8-4 8 4v14M9 11h6M12 8v6"></path>');
+
+        bloodBanks.forEach(bank => {
+            const marker = L.marker([bank.lat, bank.lng], { icon: bankIcon })
+                .bindPopup(buildFacilityPopup(bank))
+                .addTo(map);
+            bloodBankMarkers.set(bank.id, marker);
+        });
+
+        hospitals.forEach(hosp => {
+            const marker = L.marker([hosp.lat, hosp.lng], { icon: hospitalIcon })
+                .bindPopup(buildFacilityPopup(hosp))
+                .addTo(map);
+            hospitalMarkers.set(hosp.id, marker);
+        });
+    }
+
+    function buildFacilityPopup(fac) {
+        const owner = ownership[fac.id];
+        const status = owner ? `Human (${owner.displayName})` : 'AI Autonomous';
+        return `<b>${fac.name}</b><br>${fac.city}<br>Mode: <b>${status}</b><br>O+ Stock: ${(fac.inventory && fac.inventory['O+']) || 0}u`;
+    }
+
+    function refreshMarkerPopups() {
+        bloodBanks.forEach(b => {
+            const m = bloodBankMarkers.get(b.id);
+            if (m) m.setPopupContent(buildFacilityPopup(b));
+        });
+        hospitals.forEach(h => {
+            const m = hospitalMarkers.get(h.id);
+            if (m) m.setPopupContent(buildFacilityPopup(h));
+        });
+    }
+
+    // ── Database Modal Viewer ──
+    function initDatabaseModal() {
+        const openBtn = document.getElementById('open-db-modal');
+        const closeBtn = document.getElementById('close-db-modal');
+        const overlay = document.getElementById('db-modal-overlay');
+        const tabBB = document.getElementById('tab-btn-bb');
+        const tabHosp = document.getElementById('tab-btn-hosp');
+        if (!openBtn || !overlay) return;
+
+        let activeTab = 'bb';
+        openBtn.addEventListener('click', () => {
+            overlay.style.display = 'flex';
+            renderDatabaseTable(activeTab);
+        });
+        if (closeBtn) closeBtn.addEventListener('click', () => { overlay.style.display = 'none'; });
+        overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.style.display = 'none'; });
+
+        if (tabBB && tabHosp) {
+            tabBB.addEventListener('click', () => {
+                tabBB.classList.add('active');
+                tabHosp.classList.remove('active');
+                activeTab = 'bb';
+                renderDatabaseTable('bb');
+            });
+            tabHosp.addEventListener('click', () => {
+                tabHosp.classList.add('active');
+                tabBB.classList.remove('active');
+                activeTab = 'hosp';
+                renderDatabaseTable('hosp');
+            });
+        }
+    }
+
+    function renderDatabaseTable(tab) {
+        const container = document.getElementById('db-modal-content');
+        if (!container) return;
+        const list = tab === 'bb' ? bloodBanks : hospitals;
+
+        let html = `
+            <table style="width:100%; border-collapse:collapse; font-size:0.8rem; color:#cbd5e1; font-family:'Inter',sans-serif;">
+                <thead>
+                    <tr style="background:rgba(15,23,42,0.8); border-bottom:1px solid rgba(255,255,255,0.1); text-align:left; color:#94a3b8; font-size:0.7rem; text-transform:uppercase; letter-spacing:1px;">
+                        <th style="padding:10px;">ID</th>
+                        <th style="padding:10px;">Name</th>
+                        <th style="padding:10px;">City</th>
+                        <th style="padding:10px;">Controller</th>
+                        <th style="padding:10px;">O+</th>
+                        <th style="padding:10px;">A+</th>
+                        <th style="padding:10px;">B+</th>
+                        <th style="padding:10px;">O-</th>
+                    </tr>
+                </thead>
+                <tbody>
+        `;
+        list.forEach((item, idx) => {
+            const inv = item.inventory || {};
+            const owner = ownership[item.id];
+            const ctrl = owner
+                ? `<span style="color:#34d399;font-weight:700;">Human (${owner.displayName})</span>`
+                : `<span style="color:#60a5fa;">AI</span>`;
+            const bg = idx % 2 === 0 ? 'rgba(255,255,255,0.02)' : 'transparent';
+            html += `
+                <tr style="border-bottom:1px solid rgba(255,255,255,0.05); background:${bg};">
+                    <td style="padding:9px 10px; font-weight:600;">${item.id}</td>
+                    <td style="padding:9px 10px; font-weight:600; color:#f8fafc;">${item.name}</td>
+                    <td style="padding:9px 10px;">${item.city}</td>
+                    <td style="padding:9px 10px;">${ctrl}</td>
+                    <td style="padding:9px 10px;">${inv['O+'] ?? 0}u</td>
+                    <td style="padding:9px 10px;">${inv['A+'] ?? 0}u</td>
+                    <td style="padding:9px 10px;">${inv['B+'] ?? 0}u</td>
+                    <td style="padding:9px 10px;">${inv['O-'] ?? 0}u</td>
+                </tr>
+            `;
+        });
+        html += `</tbody></table>`;
+        container.innerHTML = html;
+    }
+
+    // ── Helpers ──
+    function createAmbulanceIcon(heading) {
+        return L.divIcon({
+            className: 'ambulance-3d-marker',
+            html: `<div class="ambulance-3d-container" style="transform: rotate(${heading}deg);">
+                     <div class="ambulance-3d-shadow"></div>
+                     <svg class="ambulance-3d-img" viewBox="0 0 64 96" xmlns="http://www.w3.org/2000/svg">
+                       <rect x="12" y="10" width="40" height="76" rx="8" ry="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+                       <rect x="16" y="10" width="32" height="22" rx="6" ry="6" fill="#e2e8f0"/>
+                       <rect x="18" y="12" width="28" height="16" rx="4" ry="4" fill="#475569" opacity="0.7"/>
+                       <rect x="12" y="34" width="4" height="50" fill="#ef4444" rx="1"/>
+                       <rect x="48" y="34" width="4" height="50" fill="#ef4444" rx="1"/>
+                       <rect x="28" y="42" width="8" height="28" rx="2" fill="#dc2626"/>
+                       <rect x="20" y="52" width="24" height="8" rx="2" fill="#dc2626"/>
+                       <rect x="16" y="8" width="12" height="6" rx="3" fill="#ef4444" class="light-red"/>
+                       <rect x="36" y="8" width="12" height="6" rx="3" fill="#3b82f6" class="light-blue"/>
+                       <rect x="14" y="82" width="36" height="4" rx="2" fill="#cbd5e1"/>
+                       <ellipse cx="14" cy="28" rx="4" ry="6" fill="#1e293b"/>
+                       <ellipse cx="50" cy="28" rx="4" ry="6" fill="#1e293b"/>
+                       <ellipse cx="14" cy="74" rx="4" ry="6" fill="#1e293b"/>
+                       <ellipse cx="50" cy="74" rx="4" ry="6" fill="#1e293b"/>
+                     </svg>
+                     <div class="ambulance-3d-lights"></div>
+                   </div>`,
+            iconSize: [56, 56],
+            iconAnchor: [28, 28]
+        });
+    }
+
+    function computeBearing(lat1, lng1, lat2, lng2) {
+        const toRad = d => d * Math.PI / 180;
+        const toDeg = r => r * 180 / Math.PI;
+        const dLng = toRad(lng2 - lng1);
+        const y = Math.sin(dLng) * Math.cos(toRad(lat2));
+        const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+            Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLng);
+        return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    function angleLerp(current, target, factor) {
+        let diff = target - current;
+        while (diff > 180) diff -= 360;
+        while (diff < -180) diff += 360;
+        return current + diff * factor;
+    }
+
+    function lerp(a, b, t) {
+        return a + (b - a) * t;
+    }
+
+    function updateTimeline(activeStepId) {
+        const steps = ['received', 'discovered', 'optimized', 'dispatched', 'arrived'];
+        let reached = true;
+        steps.forEach(id => {
+            const el = document.getElementById(`step-${id}`);
+            if (!el) return;
+            el.classList.remove('completed', 'active', 'pending');
+            if (reached) {
+                if (id === activeStepId) {
+                    el.classList.add('active', 'pulse-blue');
+                    reached = false;
+                } else {
+                    el.classList.add('completed');
+                }
+            } else {
+                el.classList.add('pending');
+            }
+        });
+    }
+
+    function addAgentLog(logData) {
+        if (!elements.agentLogFeed) return;
+        const colors = {
+            RequestAgent: '#8b5cf6',
+            DiscoveryAgent: '#14b8a6',
+            IntelligenceAgent: '#f59e0b',
+            CoordinationAgent: '#ec4899',
+            LogisticsAgent: '#3b82f6',
+            MonitoringAgent: '#10b981'
+        };
+        const color = colors[logData.agent] || '#60a5fa';
+        const el = document.createElement('div');
+        el.className = 'feed-item';
+        el.innerHTML = `
+            <span class="time">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+            <span class="agent" style="color: ${color}; font-weight: bold;">[${logData.agent}]</span>
+            <span class="msg">${logData.message || JSON.stringify(logData)}</span>
+        `;
+        elements.agentLogFeed.prepend(el);
+        if (elements.agentLogFeed.children.length > 35) {
+            elements.agentLogFeed.removeChild(elements.agentLogFeed.lastChild);
+        }
+    }
+
+    init();
+});
