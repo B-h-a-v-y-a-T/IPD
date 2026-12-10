@@ -331,10 +331,10 @@ select:focus, input:focus {
 
 /* Live Feed (Right) */
 .live-feed {
-    top: 2rem;
+    top: 5.25rem;
     right: 2rem;
-    width: 380px;
-    max-height: calc(100vh - 150px);
+    width: 360px;
+    max-height: calc(100vh - 210px);
     display: flex;
     flex-direction: column;
 }
@@ -500,6 +500,12 @@ select:focus, input:focus {
     font-size: 0.78rem;
     font-weight: 600;
     color: #f1f5f9;
+}
+
+#mp-role-text {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .mp-dot {
@@ -823,6 +829,18 @@ select:focus, input:focus {
     border: 1px solid rgba(16, 185, 129, 0.4);
 }
 
+@media (max-width: 900px) {
+    .route-control-panel {
+        width: 260px !important;
+        min-width: 240px !important;
+        left: 1rem !important;
+    }
+    .live-feed {
+        width: 270px;
+        right: 1rem;
+    }
+}
+
 @media (max-width: 720px) {
     .lobby-controls {
         grid-template-columns: 1fr;
@@ -834,5 +852,8 @@ select:focus, input:focus {
     .incoming-inbox {
         width: calc(100vw - 2rem);
         right: 1rem;
+    }
+    .live-feed {
+        display: none;
     }
 }

@@ -592,11 +592,50 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function formatEta(etaMin) {
+        return etaMin === 1 ? '1 min' : `${etaMin} mins`;
+    }
+
     function startOrUpdateDispatchVisual(payload, isReroute) {
         const { requestId, waypoints: rawWaypoints, distKm, etaMin, acceptedBy, requester, bloodType, units, elapsedMs, durationMs } = payload;
         const metrics = buildArcLengthMetrics(rawWaypoints);
         const waypoints = metrics.waypoints;
-        if (waypoints.length < 2) return;
+
+        // Always update UI info panel & timeline immediately (even for co-located same-campus transfers)
+        updateTimeline('dispatched');
+        const etaLabel = formatEta(etaMin);
+        if (elements.routeInfoBody) {
+            elements.routeInfoBody.innerHTML = `
+                <div style="font-size:0.8rem; line-height:1.6; color:#e2e8f0;">
+                    <div><b>Request:</b> ${requestId} ${isReroute ? '<span style="color:#fbbf24;">(REROUTED)</span>' : ''}</div>
+                    <div><b>Fulfilling:</b> <span style="color:#34d399;">${acceptedBy.name}</span></div>
+                    <div><b>Requester:</b> ${requester.name}</div>
+                    <div><b>Allocation:</b> ${units} Units ${bloodType}</div>
+                    <div><b>Distance:</b> ${distKm} km | <b>ETA:</b> ${etaLabel}</div>
+                </div>
+            `;
+        }
+        if (elements.routeResultBadge) {
+            elements.routeResultBadge.style.display = 'block';
+            elements.routeResultBadge.classList.add('visible');
+            elements.routeResultBadge.innerHTML = `<b>${isReroute ? 'Rerouted' : 'Route Confirmed'}:</b> ${acceptedBy.name} (${etaLabel})`;
+        }
+        if (elements.timelineTitle) elements.timelineTitle.textContent = `Mission: ${acceptedBy.name} → ${requester.name}`;
+        if (elements.timelineEta) elements.timelineEta.textContent = `ETA: ${etaLabel}`;
+
+        if (waypoints.length < 2) {
+            // Co-located facilities (same coordinates): stop prior animation cleanly without dropping UI state
+            const existing = dispatches.get(requestId);
+            if (existing) {
+                if (existing.animFrameId) cancelAnimationFrame(existing.animFrameId);
+                if (existing.routeLayer) existing.routeLayer.setLatLngs([]);
+                if (existing.vehicleMarker) {
+                    existing.vehicleMarker.setLatLng([requester.lat, requester.lng]);
+                    existing.vehicleMarker.setTooltipContent(`${acceptedBy.name} → ${requester.name} (On-site)`);
+                }
+            }
+            return;
+        }
 
         let visual = dispatches.get(requestId);
         if (visual && visual.animFrameId) {
@@ -688,27 +727,6 @@ document.addEventListener('DOMContentLoaded', () => {
             frameRouteRespectfully(visual.routeLayer.getBounds(), true);
         }
 
-        // Update UI info panel
-        updateTimeline('dispatched');
-        if (elements.routeInfoBody) {
-            elements.routeInfoBody.innerHTML = `
-                <div style="font-size:0.8rem; line-height:1.6; color:#e2e8f0;">
-                    <div><b>Request:</b> ${requestId} ${isReroute ? '<span style="color:#fbbf24;">(REROUTED)</span>' : ''}</div>
-                    <div><b>Fulfilling:</b> <span style="color:#34d399;">${acceptedBy.name}</span></div>
-                    <div><b>Requester:</b> ${requester.name}</div>
-                    <div><b>Allocation:</b> ${units} Units ${bloodType}</div>
-                    <div><b>Distance:</b> ${distKm} km | <b>ETA:</b> ${etaMin} min</div>
-                </div>
-            `;
-        }
-        if (elements.routeResultBadge) {
-            elements.routeResultBadge.style.display = 'block';
-            elements.routeResultBadge.classList.add('visible');
-            elements.routeResultBadge.innerHTML = `<b>${isReroute ? 'Rerouted' : 'Route Confirmed'}:</b> <b>${distKm} km</b> | ETA: <b>${etaMin} mins</b>`;
-        }
-        if (elements.timelineTitle) elements.timelineTitle.textContent = `Mission: ${acceptedBy.name} → ${requester.name}`;
-        if (elements.timelineEta) elements.timelineEta.textContent = `ETA: ${etaMin} mins`;
-
         const dur = durationMs || 30000;
         const clampedElapsed = Math.min(dur, Math.max(0, elapsedMs || 0));
         const localStartPerf = performance.now() - clampedElapsed;
@@ -787,6 +805,10 @@ document.addEventListener('DOMContentLoaded', () => {
             dispatches.delete(payload.requestId);
         }
         updateTimeline('arrived');
+        if (elements.timelineTitle && payload.acceptedBy && payload.requester) {
+            elements.timelineTitle.textContent = `Delivered: ${payload.acceptedBy.name} → ${payload.requester.name}`;
+        }
+        if (elements.timelineEta) elements.timelineEta.textContent = 'ETA: Arrived';
     }
 
     // ── Leaflet Map & Markers ──
