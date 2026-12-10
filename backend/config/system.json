@@ -48,7 +48,7 @@
     "aiMaxDelayMs": 12000,
     "humanTimeoutMs": 25000,
     "disconnectGraceMs": 6000,
-    "transitDurationMs": 30000,
+    "transitDurationMs": 50000,
     "candidateRadiusKm": 50
   }
 }

@@ -125,6 +125,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (sidebar) sidebar.classList.toggle('collapsed');
             });
         }
+
+        // Collapsible Live Feed (auto-minimized on mobile)
+        const feedPanel = document.getElementById('live-feed-panel');
+        const feedToggleBtn = document.getElementById('feed-toggle-btn');
+        if (feedPanel && feedToggleBtn) {
+            if (window.innerWidth <= 768) {
+                feedPanel.classList.add('minimized');
+                feedToggleBtn.textContent = '+';
+            }
+            feedToggleBtn.addEventListener('click', () => {
+                const isMin = feedPanel.classList.toggle('minimized');
+                feedToggleBtn.textContent = isMin ? '+' : '−';
+            });
+        }
+
+        // Start with sidebar collapsed on phones so map & lobby are unobstructed
+        if (window.innerWidth <= 768) {
+            const sidebar = document.querySelector('.eoc-sidebar');
+            if (sidebar) sidebar.classList.add('collapsed');
+        }
     }
 
     // ── Socket.IO Connection & Event Handlers ──
@@ -417,13 +437,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             updateTimeline('discovered');
-            elements.routeInfoBody.innerHTML = `
-                <div style="font-size:0.8rem; line-height:1.6; color:#94a3b8;">
-                    <div><b>Request:</b> ${res.requestId}</div>
-                    <div><b>Status:</b> <span style="color:#fbbf24;">Ringing ${res.candidateCount || 0} facilities...</span></div>
-                    <div><b>Blood Type:</b> ${units} Units ${bloodType}</div>
-                </div>
-            `;
+            if (elements.timelineTitle) {
+                elements.timelineTitle.textContent = `Ringing ${res.candidateCount || 0} facilities (${units}u ${bloodType})...`;
+            }
+            if (elements.timelineEta) {
+                elements.timelineEta.textContent = 'ETA: Calculating...';
+            }
+            if (elements.routeInfoBody) {
+                elements.routeInfoBody.innerHTML = `
+                    <div style="font-size:0.8rem; line-height:1.6; color:#94a3b8;">
+                        <div><b>Request:</b> ${res.requestId}</div>
+                        <div><b>Status:</b> <span style="color:#fbbf24;">Ringing ${res.candidateCount || 0} facilities...</span></div>
+                        <div><b>Blood Type:</b> ${units} Units ${bloodType}</div>
+                    </div>
+                `;
+            }
         });
     }
 
@@ -578,13 +606,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function frameRouteRespectfully(bounds) {
         if (!map || !bounds || !bounds.isValid()) return;
-        const sidePad = window.innerWidth >= 1150 ? 200 : 70;
+        const sidePad = window.innerWidth >= 1150 ? 140 : 40;
+        const bottomPad = window.innerWidth <= 768 ? 145 : 130;
+        map.stop();
         map.flyToBounds(bounds, {
-            paddingTopLeft: [sidePad, 100],
-            paddingBottomRight: [sidePad, 130],
+            paddingTopLeft: [sidePad, 85],
+            paddingBottomRight: [sidePad, bottomPad],
             maxZoom: 15,
             animate: true,
-            duration: 0.85,
+            duration: 0.65,
             easeLinearity: 0.25
         });
     }
@@ -719,6 +749,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
             visual.routeLayer.setStyle({ color: '#fbbf24' });
             visual.routeLayer.setLatLngs(waypoints);
+            visual.routeLayer.redraw();
+            visual.routeLayer.bringToFront();
             visual.vehicleMarker.setTooltipContent(`REROUTED: ${acceptedBy.name} → ${requester.name} (${units}u ${bloodType})`);
 
             frameRouteRespectfully(visual.routeLayer.getBounds(), true);
@@ -792,13 +824,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (visual.animFrameId) cancelAnimationFrame(visual.animFrameId);
             if (visual.ghostTimers) visual.ghostTimers.forEach(t => clearTimeout(t));
             if (visual.routeLayer) map.removeLayer(visual.routeLayer);
-            if (visual.destMarker) map.removeLayer(visual.destMarker);
             if (visual.vehicleMarker) {
-                visual.vehicleMarker.setTooltipContent(`Delivered ${payload.units}u ${payload.bloodType}`);
-                setTimeout(() => {
-                    if (visual.vehicleMarker) map.removeLayer(visual.vehicleMarker);
-                }, 4000);
+                visual.vehicleMarker.setTooltipContent(`Delivered ${payload.units}u ${payload.bloodType} — ${payload.acceptedBy.name}`);
             }
+            // Keep the delivered ambulance & destination pin visible for 12s before clearing
+            setTimeout(() => {
+                if (visual.vehicleMarker && map.hasLayer(visual.vehicleMarker)) map.removeLayer(visual.vehicleMarker);
+                if (visual.destMarker && map.hasLayer(visual.destMarker)) map.removeLayer(visual.destMarker);
+            }, 12000);
             dispatches.delete(payload.requestId);
         }
         updateTimeline('arrived');
@@ -810,7 +843,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Leaflet Map & Markers ──
     function initMap() {
-        map = L.map('map', { zoomControl: false }).setView([20.5, 76.5], 5);
+        map = L.map('map', {
+            zoomControl: false,
+            attributionControl: false,
+            renderer: L.svg({ padding: 1.0 })
+        }).setView([20.5, 76.5], 5);
         map.on('dragstart zoomstart', () => {
             lastUserMapInteraction = Date.now();
         });
@@ -1001,14 +1038,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updateTimeline(activeStepId) {
         const steps = ['received', 'discovered', 'optimized', 'dispatched', 'arrived'];
+        const activeIdx = steps.indexOf(activeStepId);
+        const fillEl = document.getElementById('timeline-progress-fill');
+        if (fillEl && activeIdx >= 0) {
+            fillEl.style.width = `${(activeIdx / (steps.length - 1)) * 100}%`;
+        }
+
         let reached = true;
         steps.forEach(id => {
             const el = document.getElementById(`step-${id}`);
             if (!el) return;
-            el.classList.remove('completed', 'active', 'pending');
+            el.classList.remove('completed', 'active', 'pending', 'pulse-blue');
             if (reached) {
                 if (id === activeStepId) {
-                    el.classList.add('active', 'pulse-blue');
+                    el.classList.add('active');
                     reached = false;
                 } else {
                     el.classList.add('completed');

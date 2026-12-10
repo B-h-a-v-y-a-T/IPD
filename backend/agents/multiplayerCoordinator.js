@@ -549,6 +549,14 @@ class MultiplayerCoordinator {
         // ── ACCEPTANCE PATH (Atomic resolution) ──
         this._emitAgentLog('RequestAgent', `${liveFacility.name} [${decisionSource === 'human' ? 'Human' : 'AI'}] ACCEPTED request ${requestId}!`);
 
+        // Space out rapid AI mid-transit reroutes so routes render cleanly on the map
+        if (dispatch.acceptedBy && decisionSource !== 'human') {
+            const sinceLast = Date.now() - (dispatch.lastRerouteAt || dispatch.startedAt || 0);
+            if (sinceLast < 1800) {
+                await new Promise(r => setTimeout(r, 1800 - sinceLast));
+            }
+        }
+
         // Simple async mutex to prevent concurrent route-compute races on the same dispatch
         while (dispatch.resolving) {
             await new Promise(r => setTimeout(r, 25));
@@ -651,6 +659,7 @@ class MultiplayerCoordinator {
                     dispatch.distKm = Number(newRoute.distance.toFixed(2));
                     dispatch.etaMin = newEtaMin;
                     dispatch.startedAt = Date.now();
+                    dispatch.lastRerouteAt = dispatch.startedAt;
                     dispatch.durationMs = durationMs;
 
                     this._pruneSlowerCandidates(dispatch, newEtaMin, liveFacility.name);
@@ -789,9 +798,9 @@ class MultiplayerCoordinator {
     }
 
     _computeProportionalDuration(etaMin, distKm) {
-        const maxDur = this.mpConfig.transitDurationMs || 30000;
-        const scaled = Math.round(Math.max(etaMin * 1800, distKm * 1200));
-        return Math.min(maxDur, Math.max(6000, scaled));
+        const maxDur = this.mpConfig.transitDurationMs || 50000;
+        const scaled = Math.round(Math.max(etaMin * 3200, distKm * 2200));
+        return Math.min(maxDur, Math.max(22000, scaled));
     }
 
     _getProgress(dispatch) {

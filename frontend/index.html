@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>RaktaSetu v2 - Emergency Operations Center</title>
     <meta name="description" content="RaktaSetu v2 Emergency Operations Center - Real-time blood bank routing and emergency dispatch system powered by advanced AI algorithms.">
     <!-- Google Fonts -->
@@ -15,75 +15,7 @@
     <link rel="stylesheet" href="css/components.css">
     <link rel="stylesheet" href="css/animations.css">
     <style>
-        /* ── Route Control Panel (Floating Left-Bottom) ── */
-        .route-control-panel {
-            position: absolute;
-            top: 5.25rem;
-            left: 2rem;
-            z-index: 15;
-            width: 340px;
-            border-radius: 12px;
-            padding: 1.25rem;
-            transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-            background: rgba(15, 23, 42, 0.45);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
-            border: 1px solid rgba(255, 255, 255, 0.15);
-            box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.1), 0 8px 32px rgba(0, 0, 0, 0.4);
-        }
-        .route-control-panel h3 {
-            font-size: 0.8rem;
-            text-transform: uppercase;
-            letter-spacing: 1.5px;
-            color: #94a3b8;
-            margin-bottom: 1rem;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .route-control-panel h3::before {
-            content: '';
-            width: 8px;
-            height: 8px;
-            background: #3b82f6;
-            border-radius: 50%;
-            box-shadow: 0 0 8px rgba(59, 130, 246, 0.6);
-        }
-        .route-controls-grid {
-            display: flex;
-            flex-direction: column;
-            gap: 0.75rem;
-        }
-        .route-controls-grid label {
-            font-size: 0.7rem;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            color: #64748b;
-            margin-bottom: 2px;
-        }
-        .route-controls-grid select {
-            background: rgba(30, 41, 59, 0.9);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            color: #e2e8f0;
-            padding: 0.6rem 0.75rem;
-            border-radius: 8px;
-            font-family: 'Inter', sans-serif;
-            font-size: 0.8rem;
-            outline: none;
-            transition: border-color 0.2s, box-shadow 0.2s;
-            width: 100%;
-            cursor: pointer;
-        }
-        .route-controls-grid select:focus {
-            border-color: #3b82f6;
-            box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
-        }
-        .algo-selector {
-            display: flex;
-            gap: 6px;
-            margin-top: 4px;
-        }
-        .algo-btn {
+        .db-tab-btn {
             flex: 1;
             padding: 8px 4px;
             background: rgba(255, 255, 255, 0.04);
@@ -98,76 +30,16 @@
             transition: all 0.2s;
             letter-spacing: 0.3px;
         }
-        .algo-btn:hover {
+        .db-tab-btn:hover {
             background: rgba(59, 130, 246, 0.1);
             border-color: rgba(59, 130, 246, 0.3);
             color: #e2e8f0;
         }
-        .algo-btn.active {
+        .db-tab-btn.active {
             background: rgba(59, 130, 246, 0.15);
             border-color: #3b82f6;
             color: #60a5fa;
             box-shadow: 0 0 12px rgba(59, 130, 246, 0.15);
-        }
-        .btn-calculate {
-            margin-top: 6px;
-            padding: 10px;
-            border-radius: 8px;
-            font-weight: 700;
-            cursor: pointer;
-            text-transform: uppercase;
-            letter-spacing: 1.5px;
-            font-size: 0.75rem;
-            font-family: 'Inter', sans-serif;
-            transition: all 0.3s;
-            background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2));
-            color: #60a5fa;
-            border: 1px solid rgba(59, 130, 246, 0.3);
-            position: relative;
-            overflow: hidden;
-        }
-        .btn-calculate:hover {
-            background: linear-gradient(135deg, rgba(59, 130, 246, 0.35), rgba(139, 92, 246, 0.35));
-            box-shadow: 0 0 20px rgba(59, 130, 246, 0.2);
-            transform: translateY(-1px);
-        }
-        .btn-calculate:active {
-            transform: translateY(0);
-        }
-        .btn-calculate.loading {
-            pointer-events: none;
-            opacity: 0.7;
-        }
-        .btn-calculate.loading::after {
-            content: '';
-            position: absolute;
-            top: 0; left: -100%;
-            width: 100%; height: 100%;
-            background: linear-gradient(90deg, transparent, rgba(59, 130, 246, 0.15), transparent);
-            animation: shimmer 1.5s infinite;
-        }
-        @keyframes shimmer {
-            100% { left: 100%; }
-        }
-        .route-result-badge {
-            margin-top: 8px;
-            padding: 8px 10px;
-            background: rgba(16, 185, 129, 0.1);
-            border: 1px solid rgba(16, 185, 129, 0.2);
-            border-radius: 8px;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.7rem;
-            color: #34d399;
-            display: none;
-            line-height: 1.5;
-        }
-        .route-result-badge.visible {
-            display: block;
-            animation: fadeSlideIn 0.3s ease-out;
-        }
-        @keyframes fadeSlideIn {
-            from { opacity: 0; transform: translateY(6px); }
-            to { opacity: 1; transform: translateY(0); }
         }
 
         /* Animated route lines */
@@ -364,26 +236,15 @@
 
             <!-- Incoming Requests Inbox (Uber/Ola Ring Cards) -->
             <div id="incoming-requests-inbox" class="incoming-inbox"></div>
-
-            <!-- Route Summary Info Panel (Floating Left-Bottom) -->
-            <div class="route-control-panel" id="route-panel" style="min-width: 320px;">
-                <h3>Active Route Optimization</h3>
-                <div id="route-info-body">
-                    <div style="font-size: 0.8rem; color: #94a3b8; line-height: 1.6;">
-                        Press <b>Auto-Calculate & Dispatch</b> above to compute real road routes & allocate blood inventory automatically.
-                    </div>
-                </div>
-                <button type="button" id="btn-demo-reroute" class="btn btn-secondary glow-amber" style="display:none; width:100%; margin-top:0.75rem; padding: 0.65rem; font-size:0.75rem; font-weight:700; cursor:pointer; background:rgba(245, 158, 11, 0.2); border:1px solid #f59e0b; color:#fbbf24; border-radius:8px;">
-                    SIMULATE MID-TRANSIT INTERCEPTION (CLOSER HOSPITAL)
-                </button>
-                <div class="route-result-badge" id="route-result" style="margin-top: 10px;"></div>
-            </div>
             
-            <!-- Agent Live Feed (Floating Right) -->
-            <div class="floating-panel live-feed glass-panel">
+            <!-- Agent Live Feed (Floating Right, Collapsible) -->
+            <div class="floating-panel live-feed glass-panel" id="live-feed-panel">
                 <div class="panel-header">
-                    <h3>Multi-Agent Intelligence Feed</h3>
-                    <span class="status-dot green pulse-green"></span>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span class="status-dot green pulse-green"></span>
+                        <h3>Live Feed</h3>
+                    </div>
+                    <button type="button" id="feed-toggle-btn" class="feed-toggle-btn" title="Collapse/Expand Feed">−</button>
                 </div>
                 <div class="feed-list" id="agent-log-feed">
                     <div class="feed-item highlight">
@@ -394,34 +255,36 @@
                 </div>
             </div>
 
-            <!-- Active Route Timeline (Floating Bottom) -->
+            <!-- Active Route Timeline (Floating Bottom Delivery Bar) -->
             <div class="floating-panel route-timeline glass-panel" id="timeline-panel">
                 <div class="timeline-header">
-                    <h3 id="timeline-title">Mission Status: Ready</h3>
+                    <div class="timeline-title-wrap">
+                        <span class="timeline-live-dot" id="timeline-live-dot"></span>
+                        <h3 id="timeline-title">Mission Status: Ready</h3>
+                    </div>
                     <span class="eta" id="timeline-eta">ETA: --</span>
                 </div>
                 <div class="timeline-steps">
+                    <div class="timeline-track">
+                        <div class="timeline-track-fill" id="timeline-progress-fill"></div>
+                    </div>
                     <div class="step completed" id="step-received">
                         <div class="step-icon"></div>
                         <span class="step-label">Received</span>
                     </div>
                     <div class="step pending" id="step-discovered">
-                        <div class="line"></div>
                         <div class="step-icon"></div>
                         <span class="step-label">Discovered</span>
                     </div>
                     <div class="step pending" id="step-optimized">
-                        <div class="line"></div>
                         <div class="step-icon"></div>
                         <span class="step-label">Optimized</span>
                     </div>
                     <div class="step pending" id="step-dispatched">
-                        <div class="line"></div>
                         <div class="step-icon"></div>
                         <span class="step-label">Dispatched</span>
                     </div>
                     <div class="step pending" id="step-arrived">
-                        <div class="line"></div>
                         <div class="step-icon"></div>
                         <span class="step-label">Arrived</span>
                     </div>
@@ -438,8 +301,8 @@
                     RaktaSetu Emergency Operations Database (India)
                 </h2>
                 <div style="display:flex; gap:10px; align-items:center;">
-                    <button id="tab-btn-bb" class="algo-btn active" style="padding:6px 14px; font-size:0.75rem;">Blood Banks Inventory</button>
-                    <button id="tab-btn-hosp" class="algo-btn" style="padding:6px 14px; font-size:0.75rem;">Hospitals Directory</button>
+                    <button id="tab-btn-bb" class="db-tab-btn active" style="padding:6px 14px; font-size:0.75rem;">Blood Banks Inventory</button>
+                    <button id="tab-btn-hosp" class="db-tab-btn" style="padding:6px 14px; font-size:0.75rem;">Hospitals Directory</button>
                     <button id="close-db-modal" style="background:none; border:none; color:#94a3b8; font-size:1.6rem; cursor:pointer; line-height:1; margin-left:10px;">&times;</button>
                 </div>
             </header>
