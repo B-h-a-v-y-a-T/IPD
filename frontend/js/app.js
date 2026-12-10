@@ -4,6 +4,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let socket = null;
     let audioCtx = null;
     let soundMuted = false;
+    let lastUserMapInteraction = 0;
 
     let facilities = [];
     let hospitals = [];
@@ -519,9 +520,83 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // ── Synchronized Multi-Dispatch Map & Ambulance Animation ──
+    function haversineMeters(lat1, lng1, lat2, lng2) {
+        const R = 6371000;
+        const rad = Math.PI / 180;
+        const dLat = (lat2 - lat1) * rad;
+        const dLng = (lng2 - lng1) * rad;
+        const a = Math.sin(dLat / 2) ** 2 +
+            Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function buildArcLengthMetrics(rawWaypoints) {
+        const waypoints = [];
+        for (const wp of (rawWaypoints || [])) {
+            const lat = Array.isArray(wp) ? wp[0] : wp.lat;
+            const lng = Array.isArray(wp) ? wp[1] : wp.lng;
+            if (waypoints.length === 0) {
+                waypoints.push([lat, lng]);
+            } else {
+                const prev = waypoints[waypoints.length - 1];
+                if (Math.hypot(lat - prev[0], lng - prev[1]) >= 1e-6) {
+                    waypoints.push([lat, lng]);
+                }
+            }
+        }
+        const cumDist = [0];
+        for (let i = 1; i < waypoints.length; i++) {
+            cumDist.push(cumDist[i - 1] + haversineMeters(waypoints[i - 1][0], waypoints[i - 1][1], waypoints[i][0], waypoints[i][1]));
+        }
+        return {
+            waypoints,
+            cumDist,
+            totalDistMeters: cumDist[cumDist.length - 1] || 0
+        };
+    }
+
+    function getPointAtDistance(metrics, targetDist) {
+        const { waypoints, cumDist, totalDistMeters } = metrics;
+        if (waypoints.length === 0) return { lat: 0, lng: 0, segIdx: 0 };
+        if (waypoints.length === 1 || totalDistMeters <= 0) return { lat: waypoints[0][0], lng: waypoints[0][1], segIdx: 0 };
+        const clamped = Math.min(totalDistMeters, Math.max(0, targetDist));
+        let lo = 0;
+        let hi = cumDist.length - 2;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (cumDist[mid] <= clamped) lo = mid;
+            else hi = mid - 1;
+        }
+        const segLen = (cumDist[lo + 1] - cumDist[lo]) || 1;
+        const t = Math.min(1, Math.max(0, (clamped - cumDist[lo]) / segLen));
+        return {
+            lat: lerp(waypoints[lo][0], waypoints[lo + 1][0], t),
+            lng: lerp(waypoints[lo][1], waypoints[lo + 1][1], t),
+            segIdx: lo
+        };
+    }
+
+    function frameRouteRespectfully(bounds, isReroute) {
+        if (!map || !bounds || !bounds.isValid()) return;
+        const userRecentlyMoved = (Date.now() - lastUserMapInteraction) < 5000;
+        if (isReroute && userRecentlyMoved) return;
+
+        const viewBounds = map.getBounds().pad(-0.1);
+        const alreadyVisible = viewBounds.contains(bounds);
+        if (!isReroute || !alreadyVisible) {
+            map.flyToBounds(bounds, {
+                padding: [70, 70],
+                maxZoom: isReroute ? Math.min(map.getZoom(), 13) : 13,
+                duration: 0.6
+            });
+        }
+    }
+
     function startOrUpdateDispatchVisual(payload, isReroute) {
-        const { requestId, waypoints, distKm, etaMin, acceptedBy, requester, bloodType, units, startedAt, durationMs } = payload;
-        if (!waypoints || waypoints.length < 2) return;
+        const { requestId, waypoints: rawWaypoints, distKm, etaMin, acceptedBy, requester, bloodType, units, elapsedMs, durationMs } = payload;
+        const metrics = buildArcLengthMetrics(rawWaypoints);
+        const waypoints = metrics.waypoints;
+        if (waypoints.length < 2) return;
 
         let visual = dispatches.get(requestId);
         if (visual && visual.animFrameId) {
@@ -530,6 +605,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const routeColor = isReroute ? '#fbbf24' : '#38bdf8';
+        let blendFromPos = null;
 
         if (!visual) {
             const routeLayer = L.polyline(waypoints, {
@@ -542,7 +618,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 lineJoin: 'round'
             }).addTo(map);
 
-            const initialHeading = computeBearing(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]);
+            const lookPt = getPointAtDistance(metrics, Math.min(35, metrics.totalDistMeters));
+            const initialHeading = computeBearing(waypoints[0][0], waypoints[0][1], lookPt.lat, lookPt.lng);
             const vehicleMarker = L.marker(waypoints[0], {
                 icon: createAmbulanceIcon(initialHeading),
                 zIndexOffset: 1000
@@ -569,18 +646,46 @@ document.addEventListener('DOMContentLoaded', () => {
                 vehicleMarker,
                 destMarker,
                 animFrameId: null,
-                heading: initialHeading
+                heading: initialHeading,
+                ghostTimers: []
             };
             dispatches.set(requestId, visual);
 
-            map.fitBounds(routeLayer.getBounds(), { padding: [80, 80], maxZoom: 13, animate: true, duration: 0.8 });
+            frameRouteRespectfully(routeLayer.getBounds(), false);
         } else {
-            // Mid-transit reroute: switch to closer fulfilling facility's route without zooming out
+            // Smoothly fade out outgoing route via scoped ghost polyline
+            const oldLatLngs = visual.routeLayer.getLatLngs();
+            if (oldLatLngs && oldLatLngs.length >= 2) {
+                const ghost = L.polyline(oldLatLngs, {
+                    color: visual.routeLayer.options.color || '#38bdf8',
+                    weight: 6,
+                    opacity: 0.85,
+                    strokeOpacity: 0.85,
+                    dashArray: '10, 6',
+                    className: 'route-ghost-fade',
+                    lineCap: 'round',
+                    lineJoin: 'round'
+                }).addTo(map);
+                requestAnimationFrame(() => {
+                    ghost.setStyle({ opacity: 0, strokeOpacity: 0 });
+                });
+                const tId = setTimeout(() => {
+                    if (map.hasLayer(ghost)) map.removeLayer(ghost);
+                }, 450);
+                visual.ghostTimers.push(tId);
+            }
+
+            // Capture current marker position for smooth 250ms blend onto new route
+            const curLatLng = visual.vehicleMarker.getLatLng();
+            if (curLatLng) {
+                blendFromPos = { lat: curLatLng.lat, lng: curLatLng.lng };
+            }
+
             visual.routeLayer.setStyle({ color: '#fbbf24' });
             visual.routeLayer.setLatLngs(waypoints);
-            visual.heading = computeBearing(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]);
-            visual.vehicleMarker.setLatLng(waypoints[0]);
             visual.vehicleMarker.setTooltipContent(`REROUTED: ${acceptedBy.name} → ${requester.name} (${units}u ${bloodType})`);
+
+            frameRouteRespectfully(visual.routeLayer.getBounds(), true);
         }
 
         // Update UI info panel
@@ -604,49 +709,50 @@ document.addEventListener('DOMContentLoaded', () => {
         if (elements.timelineTitle) elements.timelineTitle.textContent = `Mission: ${acceptedBy.name} → ${requester.name}`;
         if (elements.timelineEta) elements.timelineEta.textContent = `ETA: ${etaMin} mins`;
 
-        // Precompute cumulative arc-length distances so ambulance moves at smooth constant speed
-        const cumDist = [0];
-        for (let i = 1; i < waypoints.length; i++) {
-            const dLat = waypoints[i][0] - waypoints[i - 1][0];
-            const dLng = waypoints[i][1] - waypoints[i - 1][1];
-            cumDist.push(cumDist[i - 1] + Math.hypot(dLat, dLng));
-        }
-        const totalDist = cumDist[cumDist.length - 1] || 1;
         const dur = durationMs || 30000;
-        const startTs = startedAt || Date.now();
+        const clampedElapsed = Math.min(dur, Math.max(0, elapsedMs || 0));
+        const localStartPerf = performance.now() - clampedElapsed;
+        const blendDurationMs = 250;
         let prevFrameTs = performance.now();
+        let lastTrailUpdatePerf = 0;
 
         function step(nowPerf) {
             const dt = Math.min((nowPerf - prevFrameTs) / 1000, 0.1);
             prevFrameTs = nowPerf;
 
-            const rawProgress = Math.min(1, Math.max(0, (Date.now() - startTs) / dur));
-            // Smooth ease-in-out
-            const eased = rawProgress < 0.5
-                ? 2 * rawProgress * rawProgress
-                : 1 - Math.pow(-2 * rawProgress + 2, 2) / 2;
+            const elapsed = Math.max(0, nowPerf - localStartPerf);
+            const rawProgress = Math.min(1, elapsed / dur);
+            const targetDist = rawProgress * metrics.totalDistMeters;
 
-            const targetDist = eased * totalDist;
-            let segIdx = 0;
-            while (segIdx < cumDist.length - 2 && cumDist[segIdx + 1] < targetDist) {
-                segIdx++;
+            const curPt = getPointAtDistance(metrics, targetDist);
+            let lat = curPt.lat;
+            let lng = curPt.lng;
+
+            // Smooth 250ms blend from outgoing marker position on reroute
+            if (blendFromPos && elapsed < blendDurationMs) {
+                const b = elapsed / blendDurationMs;
+                const easeB = 1 - Math.pow(1 - b, 2);
+                lat = lerp(blendFromPos.lat, curPt.lat, easeB);
+                lng = lerp(blendFromPos.lng, curPt.lng, easeB);
             }
-            const segLen = (cumDist[segIdx + 1] - cumDist[segIdx]) || 1e-9;
-            const segT = Math.min(1, Math.max(0, (targetDist - cumDist[segIdx]) / segLen));
 
-            const lat = lerp(waypoints[segIdx][0], waypoints[segIdx + 1][0], segT);
-            const lng = lerp(waypoints[segIdx][1], waypoints[segIdx + 1][1], segT);
-
-            const targetHeading = computeBearing(
-                waypoints[segIdx][0], waypoints[segIdx][1],
-                waypoints[segIdx + 1][0], waypoints[segIdx + 1][1]
-            );
-            const smoothFactor = 1 - Math.pow(0.001, dt);
-            visual.heading = angleLerp(visual.heading, targetHeading, smoothFactor);
+            // 35-meter look-ahead point along cumulative distance to avoid micro-segment jitter
+            const lookAheadDist = Math.min(metrics.totalDistMeters, targetDist + 35);
+            const lookPt = getPointAtDistance(metrics, lookAheadDist);
+            if (Math.hypot(lookPt.lat - lat, lookPt.lng - lng) >= 1e-6) {
+                const targetHeading = computeBearing(lat, lng, lookPt.lat, lookPt.lng);
+                const delta = ((targetHeading - visual.heading + 540) % 360) - 180;
+                const alpha = 1 - Math.exp(-8 * dt);
+                visual.heading = (visual.heading + delta * alpha + 360) % 360;
+            }
 
             visual.vehicleMarker.setLatLng([lat, lng]);
-            // Erase previously traversed path behind the ambulance
-            visual.routeLayer.setLatLngs([[lat, lng], ...waypoints.slice(segIdx + 1)]);
+
+            // Throttle trail polyline trimming to ~20fps while keeping marker at 60fps
+            if (nowPerf - lastTrailUpdatePerf >= 50 || rawProgress >= 1) {
+                lastTrailUpdatePerf = nowPerf;
+                visual.routeLayer.setLatLngs([[lat, lng], ...waypoints.slice(curPt.segIdx + 1)]);
+            }
 
             const el = visual.vehicleMarker.getElement();
             if (el) {
@@ -669,6 +775,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const visual = dispatches.get(payload.requestId);
         if (visual) {
             if (visual.animFrameId) cancelAnimationFrame(visual.animFrameId);
+            if (visual.ghostTimers) visual.ghostTimers.forEach(t => clearTimeout(t));
             if (visual.routeLayer) map.removeLayer(visual.routeLayer);
             if (visual.destMarker) map.removeLayer(visual.destMarker);
             if (visual.vehicleMarker) {
@@ -685,6 +792,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // ── Leaflet Map & Markers ──
     function initMap() {
         map = L.map('map', { zoomControl: false }).setView([20.5, 76.5], 5);
+        map.on('dragstart zoomstart', () => {
+            lastUserMapInteraction = Date.now();
+        });
 
         L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '&copy; OpenStreetMap contributors',

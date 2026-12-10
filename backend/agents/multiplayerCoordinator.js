@@ -1,4 +1,5 @@
 const database = require('../database.js');
+const RouteOptimizer = require('../ml/routeOptimizer.js');
 
 class MultiplayerCoordinator {
     constructor(orchestrator, io, config = {}) {
@@ -14,6 +15,12 @@ class MultiplayerCoordinator {
             candidateRadiusKm: 50,
             ...(config.multiplayer || {})
         };
+
+        this.routeOptimizer = new RouteOptimizer({
+            ...(config.routing || {}),
+            enableCaching: true
+        });
+        this.routeCache = new Map();
 
         // Node ownership registry: facilityId -> { socketId, playerId, displayName, claimedAt, disconnectTimer }
         this.ownership = new Map();
@@ -82,6 +89,7 @@ class MultiplayerCoordinator {
 
     getActiveDispatchesSnapshot() {
         const list = [];
+        const now = Date.now();
         for (const d of this.activeDispatches.values()) {
             list.push({
                 requestId: d.requestId,
@@ -90,6 +98,7 @@ class MultiplayerCoordinator {
                 units: d.units,
                 condition: d.condition,
                 status: d.status,
+                routeVersion: d.routeVersion || 0,
                 acceptedBy: d.acceptedBy ? {
                     id: d.acceptedBy.id,
                     name: d.acceptedBy.name,
@@ -99,7 +108,9 @@ class MultiplayerCoordinator {
                 distKm: d.distKm || 0,
                 etaMin: d.etaMin || 0,
                 startedAt: d.startedAt || null,
-                durationMs: d.durationMs || this.mpConfig.transitDurationMs
+                elapsedMs: d.startedAt ? Math.max(0, now - d.startedAt) : 0,
+                durationMs: d.durationMs || this.mpConfig.transitDurationMs,
+                serverNow: now
             });
         }
         return list;
@@ -346,8 +357,10 @@ class MultiplayerCoordinator {
             status: 'ringing', // ringing | in_transit | arrived | unfulfilled
             candidates: new Map(),
             expandedOnce: false,
+            routeVersion: 0,
             acceptedBy: null,
             waypoints: [],
+            routeMetrics: null,
             distKm: 0,
             etaMin: Infinity,
             startedAt: null,
@@ -546,15 +559,23 @@ class MultiplayerCoordinator {
         dispatch.resolving = true;
 
         try {
+            const versionAtStart = dispatch.routeVersion;
+
             if (!dispatch.acceptedBy) {
                 // First acceptance -> start dispatch!
-                const route = await this.orchestrator.agents.logistics.fetchOSRMRoute(
+                const route = await this._fetchRouteSafe(
                     { lat: liveFacility.lat, lng: liveFacility.lng },
                     { lat: dispatch.requester.lat, lng: dispatch.requester.lng }
                 );
-                const waypoints = route.waypoints.map(wp => [wp.lat, wp.lng]);
-                const etaMin = Math.max(1, Math.round(route.duration * 60));
+                if (dispatch.status === 'arrived' || dispatch.status === 'unfulfilled' || versionAtStart !== dispatch.routeVersion) {
+                    return { ok: false, error: 'Dispatch superseded during route computation.' };
+                }
 
+                const routeMetrics = this._buildRouteMetrics(route.waypoints);
+                const etaMin = Math.max(1, Math.round(route.duration * 60));
+                const durationMs = this._computeProportionalDuration(etaMin, route.distance);
+
+                dispatch.routeVersion += 1;
                 dispatch.status = 'in_transit';
                 dispatch.acceptedBy = {
                     id: liveFacility.id,
@@ -564,11 +585,12 @@ class MultiplayerCoordinator {
                     lng: liveFacility.lng,
                     facilityType: liveFacility.facilityType
                 };
-                dispatch.waypoints = waypoints;
+                dispatch.waypoints = routeMetrics.waypoints;
+                dispatch.routeMetrics = routeMetrics;
                 dispatch.distKm = Number(route.distance.toFixed(2));
                 dispatch.etaMin = etaMin;
                 dispatch.startedAt = Date.now();
-                dispatch.durationMs = this.mpConfig.transitDurationMs;
+                dispatch.durationMs = durationMs;
 
                 // Selective timer cancellation: ONLY cancel facilities that cannot beat active ETA
                 this._pruneSlowerCandidates(dispatch, etaMin, liveFacility.name);
@@ -577,6 +599,7 @@ class MultiplayerCoordinator {
 
                 this.io.emit('dispatch:started', {
                     requestId: dispatch.requestId,
+                    routeVersion: dispatch.routeVersion,
                     requester: dispatch.requester,
                     acceptedBy: dispatch.acceptedBy,
                     bloodType: dispatch.bloodType,
@@ -585,7 +608,9 @@ class MultiplayerCoordinator {
                     distKm: dispatch.distKm,
                     etaMin: dispatch.etaMin,
                     startedAt: dispatch.startedAt,
+                    elapsedMs: 0,
                     durationMs: dispatch.durationMs,
+                    serverNow: Date.now(),
                     decisionSource
                 });
 
@@ -597,16 +622,22 @@ class MultiplayerCoordinator {
                 const remainingFraction = Math.max(0.05, 1 - this._getProgress(dispatch));
                 const currentRemainingEta = dispatch.etaMin * remainingFraction;
 
-                const newRoute = await this.orchestrator.agents.logistics.fetchOSRMRoute(
+                const newRoute = await this._fetchRouteSafe(
                     { lat: liveFacility.lat, lng: liveFacility.lng },
                     { lat: dispatch.requester.lat, lng: dispatch.requester.lng }
                 );
+                if (dispatch.status !== 'in_transit' || versionAtStart !== dispatch.routeVersion) {
+                    return { ok: false, error: 'Dispatch already arrived or superseded.' };
+                }
+
                 const newEtaMin = Math.max(1, Math.round(newRoute.duration * 60));
 
                 if (newEtaMin <= currentRemainingEta - 1) {
                     const prevName = dispatch.acceptedBy.name;
-                    const waypoints = newRoute.waypoints.map(wp => [wp.lat, wp.lng]);
+                    const routeMetrics = this._buildRouteMetrics(newRoute.waypoints);
+                    const durationMs = this._computeProportionalDuration(newEtaMin, newRoute.distance);
 
+                    dispatch.routeVersion += 1;
                     dispatch.acceptedBy = {
                         id: liveFacility.id,
                         name: liveFacility.name,
@@ -615,11 +646,12 @@ class MultiplayerCoordinator {
                         lng: liveFacility.lng,
                         facilityType: liveFacility.facilityType
                     };
-                    dispatch.waypoints = waypoints;
+                    dispatch.waypoints = routeMetrics.waypoints;
+                    dispatch.routeMetrics = routeMetrics;
                     dispatch.distKm = Number(newRoute.distance.toFixed(2));
                     dispatch.etaMin = newEtaMin;
                     dispatch.startedAt = Date.now();
-                    dispatch.durationMs = Math.max(8000, Math.round(this.mpConfig.transitDurationMs * (newEtaMin / Math.max(1, currentRemainingEta)) * remainingFraction));
+                    dispatch.durationMs = durationMs;
 
                     this._pruneSlowerCandidates(dispatch, newEtaMin, liveFacility.name);
 
@@ -627,6 +659,7 @@ class MultiplayerCoordinator {
 
                     this.io.emit('dispatch:rerouted', {
                         requestId: dispatch.requestId,
+                        routeVersion: dispatch.routeVersion,
                         requester: dispatch.requester,
                         acceptedBy: dispatch.acceptedBy,
                         bloodType: dispatch.bloodType,
@@ -635,7 +668,9 @@ class MultiplayerCoordinator {
                         distKm: dispatch.distKm,
                         etaMin: dispatch.etaMin,
                         startedAt: dispatch.startedAt,
+                        elapsedMs: 0,
                         durationMs: dispatch.durationMs,
+                        serverNow: Date.now(),
                         decisionSource
                     });
 
@@ -682,23 +717,107 @@ class MultiplayerCoordinator {
         }
     }
 
+    async _fetchRouteSafe(src, dst) {
+        const key = `${src.lat.toFixed(4)},${src.lng.toFixed(4)}->${dst.lat.toFixed(4)},${dst.lng.toFixed(4)}`;
+        if (this.routeCache.has(key)) {
+            return this.routeCache.get(key);
+        }
+
+        const baseUrl = (this.config.routing && this.config.routing.osrmBaseUrl) || 'https://router.project-osrm.org/route/v1/driving';
+        try {
+            if (typeof fetch !== 'undefined') {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 2500);
+                const url = `${baseUrl}/${src.lng},${src.lat};${dst.lng},${dst.lat}?overview=full&geometries=geojson&steps=false`;
+                const response = await fetch(url, { signal: controller.signal });
+                clearTimeout(timeoutId);
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+                        const route = data.routes[0];
+                        const result = {
+                            waypoints: route.geometry.coordinates.map(c => ({ lat: c[1], lng: c[0] })),
+                            distance: route.distance / 1000,
+                            duration: route.duration / 3600,
+                            realRoute: true
+                        };
+                        if (this.routeCache.size > 200) {
+                            const firstKey = this.routeCache.keys().next().value;
+                            this.routeCache.delete(firstKey);
+                        }
+                        this.routeCache.set(key, result);
+                        return result;
+                    }
+                }
+            }
+        } catch (err) {
+            // Fall through to RouteOptimizer local graph fallback
+        }
+
+        const fallback = this.routeOptimizer.fallbackToGraphAlgorithm(src, dst, 'astar');
+        if (fallback && fallback.waypoints && fallback.waypoints.length >= 2) {
+            this.routeCache.set(key, fallback);
+            return fallback;
+        }
+        return this.orchestrator.agents.logistics._generateFallbackRoute(src, dst);
+    }
+
+    _buildRouteMetrics(rawWaypoints) {
+        const waypoints = [];
+        for (const wp of (rawWaypoints || [])) {
+            const lat = Array.isArray(wp) ? wp[0] : wp.lat;
+            const lng = Array.isArray(wp) ? wp[1] : wp.lng;
+            if (waypoints.length === 0) {
+                waypoints.push([lat, lng]);
+            } else {
+                const prev = waypoints[waypoints.length - 1];
+                if (Math.hypot(lat - prev[0], lng - prev[1]) >= 1e-6) {
+                    waypoints.push([lat, lng]);
+                }
+            }
+        }
+        const cumDist = [0];
+        for (let i = 1; i < waypoints.length; i++) {
+            const segM = this.haversineDistance(waypoints[i - 1][0], waypoints[i - 1][1], waypoints[i][0], waypoints[i][1]) * 1000;
+            cumDist.push(cumDist[i - 1] + segM);
+        }
+        return {
+            waypoints,
+            cumDist,
+            totalDistMeters: cumDist[cumDist.length - 1] || 0
+        };
+    }
+
+    _computeProportionalDuration(etaMin, distKm) {
+        const maxDur = this.mpConfig.transitDurationMs || 30000;
+        const scaled = Math.round(Math.max(etaMin * 1800, distKm * 1200));
+        return Math.min(maxDur, Math.max(6000, scaled));
+    }
+
     _getProgress(dispatch) {
         if (!dispatch.startedAt || !dispatch.durationMs) return 0;
         return Math.min(1, Math.max(0, (Date.now() - dispatch.startedAt) / dispatch.durationMs));
     }
 
     _getCurrentAmbulancePos(dispatch) {
-        const wps = dispatch.waypoints;
-        if (!wps || wps.length === 0) return dispatch.requester;
-        const progress = this._getProgress(dispatch);
-        const totalSegments = wps.length - 1;
-        if (totalSegments <= 0) return { lat: wps[0][0], lng: wps[0][1] };
-        const floatIdx = progress * totalSegments;
-        const segIdx = Math.min(Math.floor(floatIdx), totalSegments - 1);
-        const t = floatIdx - segIdx;
+        const metrics = dispatch.routeMetrics;
+        if (!metrics || !metrics.waypoints || metrics.waypoints.length === 0) return dispatch.requester;
+        const wps = metrics.waypoints;
+        if (wps.length === 1 || metrics.totalDistMeters <= 0) return { lat: wps[0][0], lng: wps[0][1] };
+
+        const targetDist = this._getProgress(dispatch) * metrics.totalDistMeters;
+        let lo = 0;
+        let hi = metrics.cumDist.length - 2;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (metrics.cumDist[mid] <= targetDist) lo = mid;
+            else hi = mid - 1;
+        }
+        const segLen = (metrics.cumDist[lo + 1] - metrics.cumDist[lo]) || 1;
+        const t = Math.min(1, Math.max(0, (targetDist - metrics.cumDist[lo]) / segLen));
         return {
-            lat: wps[segIdx][0] + (wps[segIdx + 1][0] - wps[segIdx][0]) * t,
-            lng: wps[segIdx][1] + (wps[segIdx + 1][1] - wps[segIdx][1]) * t
+            lat: wps[lo][0] + (wps[lo + 1][0] - wps[lo][0]) * t,
+            lng: wps[lo][1] + (wps[lo + 1][1] - wps[lo][1]) * t
         };
     }
 

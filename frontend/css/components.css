@@ -284,9 +284,14 @@ select:focus, input:focus {
     filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.95)) drop-shadow(0 0 16px rgba(245, 158, 11, 0.75));
 }
 
+.route-ghost-fade {
+    transition: opacity 0.4s ease, stroke-opacity 0.4s ease;
+}
+
 .ambulance-3d-marker {
     background: transparent;
     border: none;
+    transition: none !important;
 }
 
 .ambulance-3d-container {
