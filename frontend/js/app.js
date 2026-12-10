@@ -132,11 +132,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (feedPanel && feedToggleBtn) {
             if (window.innerWidth <= 768) {
                 feedPanel.classList.add('minimized');
-                feedToggleBtn.textContent = '+';
             }
             feedToggleBtn.addEventListener('click', () => {
-                const isMin = feedPanel.classList.toggle('minimized');
-                feedToggleBtn.textContent = isMin ? '+' : '−';
+                feedPanel.classList.toggle('minimized');
             });
         }
 
@@ -306,11 +304,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (elements.mpMuteBtn) {
+            const bellOnSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+            const bellOffSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
             elements.mpMuteBtn.addEventListener('click', () => {
                 unlockAudio();
                 soundMuted = !soundMuted;
-                elements.mpMuteBtn.textContent = soundMuted ? '🔇' : '🔔';
-                elements.mpMuteBtn.title = soundMuted ? 'Unmute Ring Bell' : 'Mute Ring Bell';
+                elements.mpMuteBtn.innerHTML = soundMuted ? bellOffSvg : bellOnSvg;
+                elements.mpMuteBtn.title = soundMuted ? 'Unmute Alert Sound' : 'Mute Alert Sound';
             });
         }
     }
@@ -339,7 +339,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? `<span class="badge-human">Occupied - ${owner.displayName}</span>`
                 : isMine
                     ? `<span class="badge-human">Your Facility</span>`
-                    : `<span class="badge-ai">Available - AI</span>`;
+                    : `<span class="badge-ai">Available &bull; Auto</span>`;
 
             card.innerHTML = `
                 <div>
@@ -421,6 +421,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const sidebar = document.querySelector('.eoc-sidebar');
         if (sidebar) sidebar.classList.add('collapsed');
 
+        const dispatchBtnDefaultHtml = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>DISPATCH OPTIMAL ROUTE</span>';
         elements.dispatchBtn.disabled = true;
         elements.dispatchBtn.classList.add('loading');
         elements.dispatchBtn.textContent = 'BROADCASTING REQUEST...';
@@ -430,7 +431,7 @@ document.addEventListener('DOMContentLoaded', () => {
         socket.emit('request:submit', { bloodType, units, condition }, (res) => {
             elements.dispatchBtn.disabled = !myFacilityId;
             elements.dispatchBtn.classList.remove('loading');
-            elements.dispatchBtn.textContent = 'AUTO-CALCULATE & DISPATCH OPTIMAL ROUTE';
+            elements.dispatchBtn.innerHTML = dispatchBtnDefaultHtml;
 
             if (!res || !res.ok) {
                 addAgentLog({ agent: 'RequestAgent', message: (res && res.error) || 'Failed to submit request.' });
@@ -893,7 +894,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function buildFacilityPopup(fac) {
         const owner = ownership[fac.id];
-        const status = owner ? `Human (${owner.displayName})` : 'AI Autonomous';
+        const status = owner ? `Operator (${owner.displayName})` : 'Automated Dispatch';
         return `<b>${fac.name}</b><br>${fac.city}<br>Mode: <b>${status}</b><br>O+ Stock: ${(fac.inventory && fac.inventory['O+']) || 0}u`;
     }
 
@@ -966,8 +967,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const inv = item.inventory || {};
             const owner = ownership[item.id];
             const ctrl = owner
-                ? `<span style="color:#34d399;font-weight:700;">Human (${owner.displayName})</span>`
-                : `<span style="color:#60a5fa;">AI</span>`;
+                ? `<span style="color:#34d399;font-weight:700;">Operator (${owner.displayName})</span>`
+                : `<span style="color:#60a5fa;">Auto</span>`;
             const bg = idx % 2 === 0 ? 'rgba(255,255,255,0.02)' : 'transparent';
             html += `
                 <tr style="border-bottom:1px solid rgba(255,255,255,0.05); background:${bg};">

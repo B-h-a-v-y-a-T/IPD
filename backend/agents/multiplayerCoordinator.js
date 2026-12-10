@@ -250,7 +250,7 @@ class MultiplayerCoordinator {
             const facility = this.getFacility(facilityId);
             this.io.emit('ownership:updated', { ownership: this.getOwnershipSnapshot() });
             if (facility) {
-                this._emitAgentLog('MonitoringAgent', `${facility.name} reverted to AI/Autonomous Mode.`);
+                this._emitAgentLog('MonitoringAgent', `${facility.name} reverted to Automated Mode.`);
             }
 
             if (immediate) {
@@ -282,7 +282,7 @@ class MultiplayerCoordinator {
                 const facility = this.getFacility(facilityId);
                 this.io.emit('ownership:updated', { ownership: this.getOwnershipSnapshot() });
                 if (facility) {
-                    this._emitAgentLog('MonitoringAgent', `${facility.name} operator disconnected (grace expired) — reverted to AI Mode.`);
+                    this._emitAgentLog('MonitoringAgent', `${facility.name} operator disconnected (grace expired) — reverted to Automated Mode.`);
                 }
                 this._fallbackPendingRingsToAI(facilityId);
             }
@@ -457,10 +457,10 @@ class MultiplayerCoordinator {
                     if (currentOwner) {
                         this.io.to(currentOwner.socketId).emit('request:dismissed', {
                             requestId: dispatch.requestId,
-                            reason: 'Response window timed out — falling back to AI autonomous handler.'
+                            reason: 'Response window timed out — falling back to automated dispatch.'
                         });
                     }
-                    this._emitAgentLog('MonitoringAgent', `${item.facility.name} human response timed out — falling back to AI.`);
+                    this._emitAgentLog('MonitoringAgent', `${item.facility.name} operator response timed out — falling back to automated dispatch.`);
                     this._scheduleAICandidate(dispatch, cand, 300, 1200);
                 }, this.mpConfig.humanTimeoutMs);
             } else {
@@ -541,13 +541,13 @@ class MultiplayerCoordinator {
         });
 
         if (action === 'reject') {
-            this._emitAgentLog('RequestAgent', `${liveFacility.name} [${decisionSource === 'human' ? 'Human' : 'AI'}] declined request ${requestId}.`);
+            this._emitAgentLog('RequestAgent', `${liveFacility.name} [${decisionSource === 'human' ? 'Operator' : 'Auto'}] declined request ${requestId}.`);
             await this._checkAllRejectedAndExpand(dispatch);
             return { ok: true, action: 'reject' };
         }
 
         // ── ACCEPTANCE PATH (Atomic resolution) ──
-        this._emitAgentLog('RequestAgent', `${liveFacility.name} [${decisionSource === 'human' ? 'Human' : 'AI'}] ACCEPTED request ${requestId}!`);
+        this._emitAgentLog('RequestAgent', `${liveFacility.name} [${decisionSource === 'human' ? 'Operator' : 'Auto'}] ACCEPTED request ${requestId}!`);
 
         // Space out rapid AI mid-transit reroutes so routes render cleanly on the map
         if (dispatch.acceptedBy && decisionSource !== 'human') {
