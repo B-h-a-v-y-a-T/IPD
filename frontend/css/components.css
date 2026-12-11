@@ -735,6 +735,12 @@ select:focus, input:focus {
     color: #f8fafc;
 }
 
+.mp-btn-icon.muted {
+    background: rgba(220, 38, 38, 0.2);
+    border-color: rgba(248, 113, 113, 0.45);
+    color: #fca5a5;
+}
+
 .mp-btn-action {
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.16);

@@ -218,6 +218,6 @@ app.post('/api/intelligence/evaluate', (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
-    console.log(`[Multi-Agent System] RaktaSetu EOC running on http://localhost:${PORT}`);
+    console.log(`[Multi-Agent System] Type-O EOC running on http://localhost:${PORT}`);
     console.log(`[Agents] 6 specialized agents + Socket.IO multiplayer coordinator active.`);
 });

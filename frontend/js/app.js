@@ -3,6 +3,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let map;
     let socket = null;
     let audioCtx = null;
+    let audioOutNode = null;
+    let audioUnlocked = false;
     let soundMuted = false;
     let lastUserMapInteraction = 0;
 
@@ -20,10 +22,10 @@ document.addEventListener('DOMContentLoaded', () => {
     let ringCards = new Map();
 
     // Persistent playerId for refresh recovery within grace window
-    let playerId = sessionStorage.getItem('raktasetu_player_id');
+    let playerId = sessionStorage.getItem('typeo_player_id');
     if (!playerId) {
         playerId = 'P-' + Math.random().toString(36).slice(2, 10).toUpperCase();
-        sessionStorage.setItem('raktasetu_player_id', playerId);
+        sessionStorage.setItem('typeo_player_id', playerId);
     }
 
     // Lobby filter state
@@ -63,42 +65,148 @@ document.addEventListener('DOMContentLoaded', () => {
         incomingInbox: document.getElementById('incoming-requests-inbox')
     };
 
-    // ── Web Audio API Bell Chime ──
+    // ── Web Audio API Loud Cross-Device Alert Engine (Desktop + Mobile) ──
+    function ensureAudioContext() {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return null;
+        if (!audioCtx) {
+            audioCtx = new AudioContextClass();
+            const compressor = audioCtx.createDynamicsCompressor();
+            compressor.threshold.setValueAtTime(-14, audioCtx.currentTime);
+            compressor.knee.setValueAtTime(10, audioCtx.currentTime);
+            compressor.ratio.setValueAtTime(10, audioCtx.currentTime);
+            compressor.attack.setValueAtTime(0.002, audioCtx.currentTime);
+            compressor.release.setValueAtTime(0.15, audioCtx.currentTime);
+
+            const masterGain = audioCtx.createGain();
+            masterGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
+
+            compressor.connect(masterGain);
+            masterGain.connect(audioCtx.destination);
+            audioOutNode = compressor;
+        }
+        return audioCtx;
+    }
+
     function unlockAudio() {
         try {
-            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-            if (!AudioContextClass) return;
-            if (!audioCtx) {
-                audioCtx = new AudioContextClass();
+            const ctx = ensureAudioContext();
+            if (!ctx) return;
+            if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
             }
-            if (audioCtx.state === 'suspended') {
-                audioCtx.resume();
+            if (!audioUnlocked) {
+                // Silent 1-sample buffer unlocks hardware output on iOS Safari & Android Chrome
+                const buf = ctx.createBuffer(1, 1, 22050);
+                const src = ctx.createBufferSource();
+                src.buffer = buf;
+                src.connect(ctx.destination);
+                src.start(0);
+                audioUnlocked = true;
             }
         } catch (e) {
             console.warn('AudioContext init failed:', e);
         }
     }
 
-    function playRingBell() {
-        if (soundMuted || !audioCtx) return;
-        try {
-            if (audioCtx.state === 'suspended') audioCtx.resume();
-            const now = audioCtx.currentTime;
+    function scheduleChimeTones(ctx, kind) {
+        if (!ctx || !audioOutNode || ctx.state !== 'running') return;
+        const now = ctx.currentTime + 0.01;
 
-            // Play a pleasant double-chime bell
-            [0, 0.22].forEach((offset, idx) => {
-                const osc = audioCtx.createOscillator();
-                const gain = audioCtx.createGain();
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(idx === 0 ? 880 : 1174.66, now + offset);
-                gain.gain.setValueAtTime(0.001, now + offset);
-                gain.gain.exponentialRampToValueAtTime(0.22, now + offset + 0.02);
-                gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.45);
-                osc.connect(gain);
-                gain.connect(audioCtx.destination);
-                osc.start(now + offset);
-                osc.stop(now + offset + 0.48);
+        // Warm low-pass filter so dual-oscillator ambulance sirens sound crisp and punchy without harsh buzz
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(2400, now);
+        filter.Q.setValueAtTime(1.8, now);
+        filter.connect(audioOutNode);
+
+        const oscMain = ctx.createOscillator();
+        const oscSub = ctx.createOscillator();
+        const env = ctx.createGain();
+        oscMain.type = 'sawtooth';
+        oscSub.type = 'triangle';
+        oscMain.connect(env);
+        oscSub.connect(env);
+        env.connect(filter);
+
+        let totalDur = 1.05;
+        if (kind === 'dispatch') {
+            // Classic two-tone Hi-Lo Ambulance Emergency Siren (two crisp cycles)
+            totalDur = 1.15;
+            env.gain.setValueAtTime(0.001, now);
+            env.gain.exponentialRampToValueAtTime(0.75, now + 0.03);
+            env.gain.setValueAtTime(0.75, now + 1.02);
+            env.gain.exponentialRampToValueAtTime(0.0001, now + totalDur);
+
+            oscMain.frequency.setValueAtTime(770, now);
+            oscSub.frequency.setValueAtTime(385, now);
+            oscMain.frequency.setValueAtTime(960, now + 0.27);
+            oscSub.frequency.setValueAtTime(480, now + 0.27);
+            oscMain.frequency.setValueAtTime(770, now + 0.55);
+            oscSub.frequency.setValueAtTime(385, now + 0.55);
+            oscMain.frequency.setValueAtTime(960, now + 0.82);
+            oscSub.frequency.setValueAtTime(480, now + 0.82);
+        } else if (kind === 'reroute') {
+            // Short upward ambulance chirp/yelp
+            totalDur = 0.48;
+            env.gain.setValueAtTime(0.001, now);
+            env.gain.exponentialRampToValueAtTime(0.68, now + 0.02);
+            env.gain.setValueAtTime(0.68, now + 0.40);
+            env.gain.exponentialRampToValueAtTime(0.0001, now + totalDur);
+
+            oscMain.frequency.setValueAtTime(660, now);
+            oscMain.frequency.exponentialRampToValueAtTime(1260, now + 0.21);
+            oscMain.frequency.setValueAtTime(660, now + 0.24);
+            oscMain.frequency.exponentialRampToValueAtTime(1260, now + 0.45);
+
+            oscSub.frequency.setValueAtTime(330, now);
+            oscSub.frequency.exponentialRampToValueAtTime(630, now + 0.21);
+            oscSub.frequency.setValueAtTime(330, now + 0.24);
+            oscSub.frequency.exponentialRampToValueAtTime(630, now + 0.45);
+        } else {
+            // Urgent Wail/Yelp Ambulance Ring Siren (incoming hospital request alert)
+            totalDur = 1.45;
+            env.gain.setValueAtTime(0.001, now);
+            env.gain.exponentialRampToValueAtTime(0.88, now + 0.03);
+            env.gain.setValueAtTime(0.88, now + 1.32);
+            env.gain.exponentialRampToValueAtTime(0.0001, now + totalDur);
+
+            [0, 0.36, 0.72, 1.08].forEach((offset) => {
+                const t = now + offset;
+                oscMain.frequency.setValueAtTime(640, t);
+                oscMain.frequency.exponentialRampToValueAtTime(1220, t + 0.17);
+                oscMain.frequency.exponentialRampToValueAtTime(640, t + 0.34);
+                oscSub.frequency.setValueAtTime(320, t);
+                oscSub.frequency.exponentialRampToValueAtTime(610, t + 0.17);
+                oscSub.frequency.exponentialRampToValueAtTime(320, t + 0.34);
             });
+        }
+
+        oscMain.start(now);
+        oscSub.start(now);
+        oscMain.stop(now + totalDur + 0.04);
+        oscSub.stop(now + totalDur + 0.04);
+
+        if (navigator && typeof navigator.vibrate === 'function') {
+            try {
+                if (kind === 'ring') navigator.vibrate([200, 90, 200, 90, 200]);
+                else if (kind === 'dispatch') navigator.vibrate([110, 60, 110]);
+            } catch (_) {}
+        }
+    }
+
+    function playRingBell(kind = 'ring') {
+        if (soundMuted) return;
+        try {
+            const ctx = ensureAudioContext();
+            if (!ctx) return;
+            if (ctx.state === 'suspended') {
+                ctx.resume().then(() => {
+                    scheduleChimeTones(ctx, kind);
+                }).catch(() => {});
+            } else {
+                scheduleChimeTones(ctx, kind);
+            }
         } catch (e) {
             // Ignore audio errors
         }
@@ -125,6 +233,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (sidebar) sidebar.classList.toggle('collapsed');
             });
         }
+
+        // Unlock audio cleanly on any first tap/click on mobile or desktop
+        ['touchstart', 'pointerdown', 'click', 'keydown'].forEach(evt => {
+            document.addEventListener(evt, unlockAudio, { capture: true, passive: true });
+        });
 
         // Collapsible Live Feed (auto-minimized on mobile)
         const feedPanel = document.getElementById('live-feed-panel');
@@ -190,7 +303,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         socket.on('request:ring', (ringData) => {
-            playRingBell();
+            playRingBell('ring');
             renderIncomingRingCard(ringData);
         });
 
@@ -211,6 +324,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         socket.on('dispatch:rerouted', (payload) => {
+            playRingBell('reroute');
             startOrUpdateDispatchVisual(payload, true);
         });
 
@@ -309,8 +423,10 @@ document.addEventListener('DOMContentLoaded', () => {
             elements.mpMuteBtn.addEventListener('click', () => {
                 unlockAudio();
                 soundMuted = !soundMuted;
+                elements.mpMuteBtn.classList.toggle('muted', soundMuted);
                 elements.mpMuteBtn.innerHTML = soundMuted ? bellOffSvg : bellOnSvg;
                 elements.mpMuteBtn.title = soundMuted ? 'Unmute Alert Sound' : 'Mute Alert Sound';
+                if (!soundMuted) playRingBell('reroute');
             });
         }
     }
@@ -414,6 +530,8 @@ document.addEventListener('DOMContentLoaded', () => {
             alert('Please claim a Hospital or Blood Bank first.');
             return;
         }
+        unlockAudio();
+        playRingBell('dispatch');
         const bloodType = elements.bloodTypeSelect.value;
         const units = parseInt(elements.unitsInput.value, 10) || 1;
         const condition = elements.conditionSelect.value;
